@@ -11,7 +11,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/SufferHuj/qa-go-gitea/internal/config"
+	"github.com/SufferHuj/Gitea/internal/config"
 )
 
 func TestLoadFromMap_DefaultsAndNormalization(t *testing.T) {

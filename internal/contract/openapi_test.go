@@ -7,7 +7,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/SufferHuj/qa-go-gitea/internal/contract"
+	"github.com/SufferHuj/Gitea/internal/contract"
 )
 
 const minimalSwagger2 = `{

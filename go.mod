@@ -1,4 +1,4 @@
-module github.com/SufferHuj/qa-go-gitea
+module github.com/SufferHuj/Gitea
 
 go 1.27.5
 

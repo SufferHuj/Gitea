@@ -9,7 +9,7 @@ import (
 
 	"github.com/brianvoe/gofakeit/v7"
 
-	"github.com/SufferHuj/qa-go-gitea/internal/client"
+	"github.com/SufferHuj/Gitea/internal/client"
 )
 
 var seqCounter atomic.Uint64

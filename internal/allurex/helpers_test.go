@@ -12,7 +12,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/SufferHuj/qa-go-gitea/internal/allurex"
+	"github.com/SufferHuj/Gitea/internal/allurex"
 )
 
 func TestRedactHeaders_MasksAuthAndPreservesNonSensitive(t *testing.T) {

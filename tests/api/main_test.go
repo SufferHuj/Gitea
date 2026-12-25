@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SufferHuj/qa-go-gitea/internal/harness"
+	"github.com/SufferHuj/Gitea/internal/harness"
 )
 
 var suite *harness.Harness

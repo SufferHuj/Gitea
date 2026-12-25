@@ -20,7 +20,7 @@ var defaultValidator = sync.OnceValue(func() *Validator {
 	return NewValidator()
 })
 
-// NewValidator constructs a concurrency-safe DTO validator.
+// NewValidator constructs a concurrency-safe DTO validator with custom domain tags.
 func NewValidator() *Validator {
 	v := validator.New(validator.WithRequiredStructEnabled())
 	v.RegisterTagNameFunc(func(fld reflect.StructField) string {
@@ -30,7 +30,23 @@ func NewValidator() *Validator {
 		}
 		return name
 	})
+	_ = v.RegisterValidation("hexcolor6", validateHexColor6)
 	return &Validator{engine: v}
+}
+
+func validateHexColor6(fl validator.FieldLevel) bool {
+	s := strings.TrimPrefix(fl.Field().String(), "#")
+	if len(s) != 6 {
+		return false
+	}
+	for i := range len(s) {
+		c := s[i]
+		isHex := (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')
+		if !isHex {
+			return false
+		}
+	}
+	return true
 }
 
 // Validate checks struct or slice-of-struct invariants annotated with `validate:"..."` tags.

@@ -13,7 +13,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/SufferHuj/qa-go-gitea/internal/contract"
+	"github.com/SufferHuj/Gitea/internal/contract"
 )
 
 // APIError represents a non-2xx or unexpected HTTP status returned by Gitea REST API.
@@ -311,11 +311,14 @@ func DoJSON[T any](
 		return zero, raw, err
 	}
 
+	trimmed := bytes.TrimSpace(raw.Body)
+	if len(trimmed) == 0 {
+		return zero, raw, fmt.Errorf("decode %s %s response (%d): empty response body where JSON was expected", method, relPath, raw.StatusCode)
+	}
+
 	var decoded T
-	if len(bytes.TrimSpace(raw.Body)) > 0 {
-		if err := json.Unmarshal(raw.Body, &decoded); err != nil {
-			return zero, raw, fmt.Errorf("decode %s %s response (%d): %w", method, relPath, raw.StatusCode, err)
-		}
+	if err := json.Unmarshal(trimmed, &decoded); err != nil {
+		return zero, raw, fmt.Errorf("decode %s %s response (%d): %w", method, relPath, raw.StatusCode, err)
 	}
 
 	if err := c.opts.validator.Validate(&decoded); err != nil {

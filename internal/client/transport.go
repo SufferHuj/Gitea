@@ -8,7 +8,7 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/SufferHuj/qa-go-gitea/internal/allurex"
+	"github.com/SufferHuj/Gitea/internal/allurex"
 )
 
 const maxAllureBodySnapshotBytes = 256 << 10 // 256 KiB cap for Allure JSON attachments

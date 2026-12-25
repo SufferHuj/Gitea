@@ -7,7 +7,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/SufferHuj/qa-go-gitea/internal/testdata"
+	"github.com/SufferHuj/Gitea/internal/testdata"
 )
 
 func TestFactories_ConcurrentUniqueness(t *testing.T) {

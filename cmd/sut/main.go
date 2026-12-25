@@ -13,7 +13,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/SufferHuj/qa-go-gitea/internal/config"
+	"github.com/SufferHuj/Gitea/internal/config"
 )
 
 type orchestrator struct {

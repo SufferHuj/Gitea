@@ -11,11 +11,11 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/SufferHuj/qa-go-gitea/internal/allurex"
-	"github.com/SufferHuj/qa-go-gitea/internal/client"
-	"github.com/SufferHuj/qa-go-gitea/internal/config"
-	"github.com/SufferHuj/qa-go-gitea/internal/contract"
-	"github.com/SufferHuj/qa-go-gitea/internal/testdata"
+	"github.com/SufferHuj/Gitea/internal/allurex"
+	"github.com/SufferHuj/Gitea/internal/client"
+	"github.com/SufferHuj/Gitea/internal/config"
+	"github.com/SufferHuj/Gitea/internal/contract"
+	"github.com/SufferHuj/Gitea/internal/testdata"
 )
 
 type options struct {
@@ -78,27 +78,32 @@ func New(ctx context.Context, opts ...Option) (*Harness, error) {
 		return nil, fmt.Errorf("load config: %w", err)
 	}
 
-	var spec *contract.OpenAPISpec
-	if cfgOpts.loadOpenAPI {
-		httpClient := &http.Client{Timeout: cfg.GiteaHTTPTimeout}
-		spec, err = contract.FetchOpenAPI(ctx, httpClient, cfg.GiteaBaseURL)
-		if err != nil {
-			return nil, fmt.Errorf("load live openapi spec: %w", err)
-		}
-	}
-
 	baseClientOpts := []client.Option{
 		client.WithTimeout(cfg.GiteaHTTPTimeout),
-		client.WithOpenAPISpec(spec),
 	}
 	if cfgOpts.noRetry {
 		baseClientOpts = append(baseClientOpts, client.WithNoRetry())
 	}
 
 	anonClient := client.New(cfg.GiteaBaseURL, baseClientOpts...)
-	adminBasic := anonClient.Clone(client.WithBasicAuth(cfg.GiteaAdminUser, cfg.GiteaAdminPass))
-
 	quietCtx := allurex.WithoutHTTPAttachments(ctx)
+
+	var spec *contract.OpenAPISpec
+	if cfgOpts.loadOpenAPI {
+		// Fetch `/swagger.v1.json` through anonClient so transient 502/503 responses during
+		// cold container startup benefit from retryTransport.
+		swaggerRaw, swaggerErr := anonClient.DoEmpty(quietCtx, http.MethodGet, "/swagger.v1.json", nil, nil, http.StatusOK)
+		if swaggerErr != nil {
+			return nil, fmt.Errorf("fetch live swagger spec: %w", swaggerErr)
+		}
+		spec, err = contract.LoadOpenAPIFromSwagger2(swaggerRaw.Body)
+		if err != nil {
+			return nil, fmt.Errorf("parse live openapi spec: %w", err)
+		}
+		anonClient = anonClient.Clone(client.WithOpenAPISpec(spec))
+	}
+
+	adminBasic := anonClient.Clone(client.WithBasicAuth(cfg.GiteaAdminUser, cfg.GiteaAdminPass))
 	ephemeralTok, _, err := adminBasic.CreateAccessToken(quietCtx, cfg.GiteaAdminUser, client.CreateTokenRequest{
 		Name:   testdata.UniqueSlug("ephemeral-admin"),
 		Scopes: []string{"all"},

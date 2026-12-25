@@ -16,8 +16,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/SufferHuj/qa-go-gitea/internal/allurex"
-	"github.com/SufferHuj/qa-go-gitea/internal/client"
+	"github.com/SufferHuj/Gitea/internal/allurex"
+	"github.com/SufferHuj/Gitea/internal/client"
 )
 
 type pingDTO struct {
@@ -295,4 +295,18 @@ func TestClient_AuthImmutabilityAndAllureRedaction(t *testing.T) {
 			assert.Contains(t, text, "connection refused")
 		}
 	})
+}
+
+func TestClient_DoJSON_RejectsEmptyBodyEvenForSliceTarget(t *testing.T) {
+	t.Parallel()
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(srv.Close)
+
+	c := client.New(srv.URL, client.WithNoRetry())
+	_, _, err := client.DoJSON[[]pingDTO](t.Context(), c, http.MethodGet, "/api/v1/items", nil, nil, http.StatusOK)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "empty response body where JSON was expected")
 }

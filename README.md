@@ -1,4 +1,4 @@
-# qa-go-gitea — Backend-First Go QA Automation Framework
+# Gitea — Backend-First Go QA Automation Framework
 
 Idiomatic **Go** QA/SDET automation framework targeting a self-contained **Gitea + PostgreSQL 16** Docker stand: strict DTO & live OpenAPI contract validation, RBAC/PAT scopes & OWASP BOLA tests, dual-layer read-only PostgreSQL verification, async `HMAC-SHA256` webhook receiver, concurrency/race testing (`-race`), and Allure reporting with automatic secret redaction.
 

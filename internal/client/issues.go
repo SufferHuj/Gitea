@@ -11,7 +11,7 @@ import (
 type Label struct {
 	ID          int64  `json:"id"          validate:"required,gt=0"`
 	Name        string `json:"name"        validate:"required"`
-	Color       string `json:"color"       validate:"required,hexcolor|hexadecimal"`
+	Color       string `json:"color"       validate:"required,hexcolor6"`
 	Description string `json:"description"`
 }
 

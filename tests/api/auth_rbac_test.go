@@ -10,9 +10,9 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/SufferHuj/qa-go-gitea/internal/allurex"
-	"github.com/SufferHuj/qa-go-gitea/internal/client"
-	"github.com/SufferHuj/qa-go-gitea/internal/testdata"
+	"github.com/SufferHuj/Gitea/internal/allurex"
+	"github.com/SufferHuj/Gitea/internal/client"
+	"github.com/SufferHuj/Gitea/internal/testdata"
 )
 
 func TestAPI_AuthenticationBoundaries(t *testing.T) {

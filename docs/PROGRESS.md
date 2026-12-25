@@ -15,7 +15,7 @@
 
 | Компонент | Версия | Примечание |
 |---|---|---|
-| **Go** | `1.27.5` (`windows/amd64`) | Модуль `github.com/SufferHuj/qa-go-gitea` |
+| **Go** | `1.27.5` (`windows/amd64`) | Модуль `github.com/SufferHuj/Gitea` |
 | **C-компилятор (Windows)** | `MinGW-w64 GCC 16.2.0` (POSIX SEH UCRT) | Обеспечивает `CGO_ENABLED=1` для полноценного `go test -race` |
 | **Linter** | `golangci-lint 2.16.0` | Конфигурация `version: "2"` (`.golangci.yml`, проверки `run` и `fmt --diff`) |
 | **Allure Go / CLI** | `allure-framework/allure-go/commons v1.3.1` / `Allure CLI 2.35.1` | Проверена прямая совместимость генерации HTML-отчёта |
