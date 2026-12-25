@@ -53,3 +53,9 @@ func (c *Client) DeleteRepoHook(ctx context.Context, owner, repo string, hookID 
 	path := fmt.Sprintf("/api/v1/repos/%s/%s/hooks/%d", url.PathEscape(owner), url.PathEscape(repo), hookID)
 	return c.DoEmpty(ctx, http.MethodDelete, path, nil, nil, http.StatusNoContent)
 }
+
+// TriggerRepoHookTest calls `POST /api/v1/repos/{owner}/{repo}/hooks/{id}/tests` to dispatch a test delivery.
+func (c *Client) TriggerRepoHookTest(ctx context.Context, owner, repo string, hookID int64) (*RawResponse, error) {
+	path := fmt.Sprintf("/api/v1/repos/%s/%s/hooks/%d/tests", url.PathEscape(owner), url.PathEscape(repo), hookID)
+	return c.DoEmpty(ctx, http.MethodPost, path, nil, nil, http.StatusNoContent)
+}

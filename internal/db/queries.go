@@ -90,6 +90,25 @@ type PullRequestRow struct {
 	MergedUnix     int64
 }
 
+// Gitea webhook `last_status` constants (`models/webhook/webhook.go`).
+const (
+	HookStatusNone    = 0
+	HookStatusSucceed = 1
+	HookStatusFail    = 2
+)
+
+// WebhookRow mirrors `public.webhook` metadata (intentionally excluding plaintext `secret`).
+type WebhookRow struct {
+	ID         int64
+	RepoID     int64
+	OwnerID    int64
+	URL        string
+	HTTPMethod string
+	IsActive   bool
+	Type       string
+	LastStatus int
+}
+
 // HookTaskRow mirrors `public.hook_task` for asynchronous webhook delivery inspection.
 type HookTaskRow struct {
 	ID              int64
@@ -382,4 +401,32 @@ func (s *Store) ListHookTasksByHookID(ctx context.Context, hookID int64) ([]Hook
 		return nil, fmt.Errorf("list hook_task hook_id=%d: %w", hookID, err)
 	}
 	return out, nil
+}
+
+// GetWebhookByID fetches a webhook configuration and its latest delivery status (`last_status`) from `public.webhook`.
+func (s *Store) GetWebhookByID(ctx context.Context, hookID int64) (WebhookRow, error) {
+	const q = `
+		SELECT id, COALESCE(repo_id, 0), COALESCE(owner_id, 0),
+		       COALESCE(url, ''), COALESCE(http_method, ''),
+		       COALESCE(is_active, false), COALESCE(type, ''), COALESCE(last_status, 0)
+		FROM public.webhook
+		WHERE id = $1`
+
+	var row WebhookRow
+	err := s.WithReadOnlyTx(ctx, q, func(tx pgx.Tx) error {
+		return tx.QueryRow(ctx, q, hookID).Scan(
+			&row.ID,
+			&row.RepoID,
+			&row.OwnerID,
+			&row.URL,
+			&row.HTTPMethod,
+			&row.IsActive,
+			&row.Type,
+			&row.LastStatus,
+		)
+	})
+	if err != nil {
+		return WebhookRow{}, fmt.Errorf("query webhook id=%d: %w", hookID, err)
+	}
+	return row, nil
 }

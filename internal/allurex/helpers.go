@@ -10,9 +10,12 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	allure "github.com/allure-framework/allure-go/commons/gotest"
 )
+
+const maxWebhookSnapshotBytes = 256 << 10 // 256 KiB cap for inbound webhook payload snapshots
 
 // Standard layer and severity values used across test suites.
 const (
@@ -99,6 +102,30 @@ type HTTPExchangeSnapshot struct {
 	DurationMs      int64               `json:"duration_ms"`
 	ResponseHeaders map[string][]string `json:"response_headers,omitempty"`
 	ResponseBody    any                 `json:"response_body,omitempty"`
+}
+
+// WebhookDeliveryParams groups fields of an inbound webhook delivery for Allure attachment.
+type WebhookDeliveryParams struct {
+	SubscriptionID string
+	Event          string
+	DeliveryID     string
+	Signature      string
+	ResponseStatus int
+	ReceivedAt     time.Time
+	Headers        http.Header
+	Body           []byte
+}
+
+// WebhookDeliverySnapshot captures a sanitized inbound webhook delivery for Allure reporting.
+type WebhookDeliverySnapshot struct {
+	SubscriptionID string              `json:"subscription_id"`
+	Event          string              `json:"event"`
+	DeliveryID     string              `json:"delivery_id"`
+	Signature      string              `json:"signature"`
+	ResponseStatus int                 `json:"response_status"`
+	ReceivedAt     time.Time           `json:"received_at"`
+	Headers        map[string][]string `json:"headers,omitempty"`
+	Payload        any                 `json:"payload,omitempty"`
 }
 
 // WithLayer attaches the architectural test layer label (`smoke`, `api`, `workflow`, `webhook`, `concurrency`).
@@ -227,6 +254,44 @@ func AttachHTTPExchange(ctx context.Context, p HTTPExchangeParams) {
 		name = p.Method + " " + snap.URL
 	}
 
+	sc.mu.Lock()
+	defer sc.mu.Unlock()
+	sc.raw.Attachment(name, encoded, "application/json")
+}
+
+// AttachWebhookDelivery sanitizes headers and payload (both JSON and non-JSON, capped at 256 KiB)
+// of an inbound webhook delivery in a single pass and attaches a JSON snapshot to Allure.
+func AttachWebhookDelivery(ctx context.Context, p WebhookDeliveryParams) {
+	if !HTTPAttachmentsEnabled(ctx) {
+		return
+	}
+	sc := FromContext(ctx)
+	if sc == nil || sc.raw == nil {
+		return
+	}
+
+	cappedBody := p.Body
+	if len(cappedBody) > maxWebhookSnapshotBytes {
+		cappedBody = append(cappedBody[:maxWebhookSnapshotBytes:maxWebhookSnapshotBytes], []byte(" ...[truncated]")...)
+	}
+
+	snap := WebhookDeliverySnapshot{
+		SubscriptionID: p.SubscriptionID,
+		Event:          p.Event,
+		DeliveryID:     p.DeliveryID,
+		Signature:      p.Signature,
+		ResponseStatus: p.ResponseStatus,
+		ReceivedAt:     p.ReceivedAt,
+		Headers:        RedactHeaders(p.Headers),
+		Payload:        redactBodyValue(cappedBody),
+	}
+
+	encoded, err := json.MarshalIndent(snap, "", "  ")
+	if err != nil {
+		return
+	}
+
+	name := "webhook [" + p.Event + "] " + p.DeliveryID
 	sc.mu.Lock()
 	defer sc.mu.Unlock()
 	sc.raw.Attachment(name, encoded, "application/json")

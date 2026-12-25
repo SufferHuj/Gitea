@@ -5,7 +5,7 @@
 - [x] **Фаза 1:** Тулчейн (Go + GCC + Lint v2), Docker-стенд Gitea Rootless + PostgreSQL (`gitea_ro`), Каркас `allurex` и Smoke *(завершена)*
 - [x] **Фаза 2:** Строгий HTTP-клиент (+ Unit-тесты), Контракты (Validator + OpenAPI), Harness и API/RBAC/BOLA-тесты *(завершена)*
 - [x] **Фаза 3:** Сквозные Git-via-API бизнес-процессы и Двухуровневый Read-Only слой PostgreSQL (`pgxpool`) *(завершена)*
-- [ ] **Фаза 4:** Асинхронные Webhooks (In-Process Receiver `:0` + Каналы + `HMAC-SHA256` + БД)
+- [x] **Фаза 4:** Асинхронные Webhooks (In-Process Receiver `:0` + Каналы + `HMAC-SHA256` + БД) *(завершена)*
 - [ ] **Фаза 5:** Конкурентность, гонки и идемпотентность (`errgroup` + `-race`)
 - [ ] **Фаза 6:** Allure Report, GitHub Actions CI + Pages и портфолио-`README.md`
 
@@ -88,3 +88,18 @@
    - Подтверждено различие имён поля коммита слияния: `merge_commit_sha` в JSON DTO `PullRequest` против `merged_commit_id` в таблице `public.pull_request`.
    - Подтверждён запрет self-approve (`422`/`403`) при попытке автора PR заапрувить собственный PR, асинхронное обновление `public.branch` и автозакрытие связанного `Issue` по ключевому слову `Fixes #1` после `MergePullRequest`.
    - Проверено криптографическое хранение PAT в `public.access_token`: `token_hash` (с уникальной `token_salt`) никогда не содержит plaintext `sha1`, а `token_last_eight` совпадает с суффиксом выданного токена.
+
+---
+
+## 5. Архитектурные решения и находки Фазы 4
+
+1. **Изолированный In-Process Webhook Receiver (`internal/webhook`):**
+   - Ленивый старт на эфемерном порту `0.0.0.0:0` (`harness.WithWebhooks()`) устраняет конфликт портов при параллельном запуске нескольких тестовых бинарников (`go test ./...`).
+   - Потокобезопасная маршрутизация `/hooks/<24-hex-id>` (`sync.RWMutex`), защита тела `http.MaxBytesReader` (1 MiB -> `413`), таймауты против slowloris и ожидание через `chan Delivery` + `select` с контекстным дедлайном (0 `time.Sleep`).
+   - При `Unsubscribe` маршрут удаляется из карты под мьютексом без закрытия буферизованного канала — исключает `panic: send on closed channel` при конкурентных in-flight доставках под `-race`.
+2. **Криптографическая проверка `X-Gitea-Signature` (`signature.go`):**
+   - Строгая валидация 64-символьного lowercase raw-hex формата Gitea (без префикса `sha256=`), декодирование в байты и сравнение в константное время через `hmac.Equal`.
+3. **Детерминированная проверка фильтрации событий (Sentinel Pattern), `TriggerRepoHookTest` и отказов `500`:**
+   - Покрыты события `issues`, `push`, `pull_request` и ручной тестовый триггер `POST /repos/{owner}/{repo}/hooks/{id}/tests` (`TriggerRepoHookTest`).
+   - Вместо хрупких `time.Sleep`/`time.After` на отсутствие события используется sentinel-паттерн: сначала триггерится отфильтрованный `push`, следом — подписанный `issues`; проверяется, что в канал и в таблицу `public.hook_task` поступила ровно 1 запись `issues` (0 записей `push`).
+   - Для всех сценариев сверяются обе таблицы PostgreSQL: `public.hook_task` (`event_type`, `is_delivered`, `is_succeed`, JSON `response_content`) и `public.webhook` (`last_status = 1` при `200 OK` и `last_status = 2` при `500 Internal Server Error`).

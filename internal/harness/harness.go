@@ -17,12 +17,14 @@ import (
 	"github.com/SufferHuj/Gitea/internal/contract"
 	"github.com/SufferHuj/Gitea/internal/db"
 	"github.com/SufferHuj/Gitea/internal/testdata"
+	"github.com/SufferHuj/Gitea/internal/webhook"
 )
 
 type options struct {
-	loadOpenAPI bool
-	withDB      bool
-	noRetry     bool
+	loadOpenAPI  bool
+	withDB       bool
+	withWebhooks bool
+	noRetry      bool
 }
 
 // Option configures optional resources initialized by Harness in TestMain.
@@ -39,6 +41,13 @@ func WithOpenAPI() Option {
 func WithDB() Option {
 	return func(o *options) {
 		o.withDB = true
+	}
+}
+
+// WithWebhooks starts the lazy in-process HTTP webhook receiver on an ephemeral port (`0.0.0.0:0`).
+func WithWebhooks() Option {
+	return func(o *options) {
+		o.withWebhooks = true
 	}
 }
 
@@ -66,6 +75,7 @@ type Harness struct {
 	Config           config.Config
 	OpenAPI          *contract.OpenAPISpec
 	DB               *db.Store
+	Webhooks         *webhook.Server
 	AdminClient      *client.Client
 	AdminBasicClient *client.Client
 	AnonClient       *client.Client
@@ -121,12 +131,26 @@ func New(ctx context.Context, opts ...Option) (*Harness, error) {
 		}
 	}
 
+	var whServer *webhook.Server
+	if cfgOpts.withWebhooks {
+		whServer, err = webhook.NewServer(ctx, cfg.WebhookBindAddr, cfg.WebhookCallbackHost)
+		if err != nil {
+			if dbStore != nil {
+				dbStore.Close()
+			}
+			return nil, fmt.Errorf("start in-process webhook server: %w", err)
+		}
+	}
+
 	adminBasic := anonClient.Clone(client.WithBasicAuth(cfg.GiteaAdminUser, cfg.GiteaAdminPass))
 	ephemeralTok, _, err := adminBasic.CreateAccessToken(quietCtx, cfg.GiteaAdminUser, client.CreateTokenRequest{
 		Name:   testdata.UniqueSlug("ephemeral-admin"),
 		Scopes: []string{"all"},
 	})
 	if err != nil {
+		if whServer != nil {
+			_ = whServer.Close(ctx)
+		}
 		if dbStore != nil {
 			dbStore.Close()
 		}
@@ -139,6 +163,7 @@ func New(ctx context.Context, opts ...Option) (*Harness, error) {
 		Config:           cfg,
 		OpenAPI:          spec,
 		DB:               dbStore,
+		Webhooks:         whServer,
 		AdminClient:      adminClient,
 		AdminBasicClient: adminBasic,
 		AnonClient:       anonClient,
@@ -146,10 +171,18 @@ func New(ctx context.Context, opts ...Option) (*Harness, error) {
 	}, nil
 }
 
-// Close revokes the suite's ephemeral Admin PAT and closes the read-only PostgreSQL pool if opened.
+// Close shuts down the webhook server, closes the read-only PostgreSQL pool, and revokes the ephemeral Admin PAT.
 func (h *Harness) Close() {
 	if h == nil {
 		return
+	}
+	ctx, cancel := context.WithTimeout(allurex.WithoutHTTPAttachments(context.Background()), 10*time.Second)
+	defer cancel()
+
+	if h.Webhooks != nil {
+		if whErr := h.Webhooks.Close(ctx); whErr != nil {
+			fmt.Fprintf(os.Stderr, "harness close warning: shutdown webhook receiver: %v\n", whErr)
+		}
 	}
 	if h.DB != nil {
 		h.DB.Close()
@@ -157,8 +190,6 @@ func (h *Harness) Close() {
 	if h.adminTokenID == 0 || h.AdminBasicClient == nil {
 		return
 	}
-	ctx, cancel := context.WithTimeout(allurex.WithoutHTTPAttachments(context.Background()), 10*time.Second)
-	defer cancel()
 
 	if _, delErr := h.AdminBasicClient.DeleteAccessToken(
 		ctx,
@@ -279,4 +310,23 @@ func (h *Harness) RegisterOrgCleanup(t *testing.T, orgName string) {
 			t.Logf("harness cleanup warning: delete isolated org %q: %v", orgName, delErr)
 		}
 	})
+}
+
+// SubscribeWebhook allocates an isolated `/hooks/<id>` route on the suite's in-process webhook receiver
+// and automatically unsubscribes it in `t.Cleanup`.
+func (h *Harness) SubscribeWebhook(t *testing.T, secret string, opts ...webhook.SubOption) *webhook.Subscription {
+	t.Helper()
+	require.NotNil(t, h.Webhooks, "in-process webhook server is not initialized; pass harness.WithWebhooks() in TestMain")
+
+	allOpts := make([]webhook.SubOption, 0, len(opts)+1)
+	if secret != "" {
+		allOpts = append(allOpts, webhook.WithSecret(secret))
+	}
+	allOpts = append(allOpts, opts...)
+
+	sub := h.Webhooks.Subscribe(allOpts...)
+	t.Cleanup(func() {
+		h.Webhooks.Unsubscribe(sub.ID())
+	})
+	return sub
 }
