@@ -105,3 +105,71 @@ func TestOpenAPISpec_ValidateResponse_PreservesRequiredRefNonNullable(t *testing
 	require.Error(t, nestedTypeErr)
 	assert.Contains(t, nestedTypeErr.Error(), "openapi response contract violation")
 }
+
+func TestOpenAPISpec_ValidateResponse_MatchesMultiSegmentContentsWildcard(t *testing.T) {
+	t.Parallel()
+
+	const contentsSpec = `{
+	  "swagger": "2.0",
+	  "info": {"title": "Contents Wildcard", "version": "1.0.0"},
+	  "basePath": "/api/v1",
+	  "produces": ["application/json"],
+	  "paths": {
+	    "/repos/{owner}/{repo}/contents/{filepath}": {
+	      "post": {
+	        "parameters": [
+	          {"name": "owner", "in": "path", "required": true, "type": "string"},
+	          {"name": "repo", "in": "path", "required": true, "type": "string"},
+	          {"name": "filepath", "in": "path", "required": true, "type": "string"}
+	        ],
+	        "responses": {
+	          "201": {
+	            "description": "Created",
+	            "schema": {
+	              "type": "object",
+	              "required": ["path"],
+	              "properties": {"path": {"type": "string"}}
+	            }
+	          }
+	        }
+	      }
+	    }
+	  }
+	}`
+
+	spec, err := contract.LoadOpenAPIFromSwagger2([]byte(contentsSpec))
+	require.NoError(t, err)
+
+	req, err := http.NewRequestWithContext(
+		t.Context(),
+		http.MethodPost,
+		"http://127.0.0.1:3000/api/v1/repos/org/service/contents/internal/service/handler.go",
+		http.NoBody,
+	)
+	require.NoError(t, err)
+
+	require.NoError(t, spec.ValidateResponse(
+		t.Context(),
+		req,
+		http.StatusCreated,
+		http.Header{"Content-Type": {"application/json"}},
+		[]byte(`{"path":"internal/service/handler.go"}`),
+	))
+
+	// Works even when owner/repo names themselves match wildcard section names (`raw`, `contents`).
+	trickyReq, err := http.NewRequestWithContext(
+		t.Context(),
+		http.MethodPost,
+		"http://127.0.0.1:3000/api/v1/repos/raw/contents/contents/internal/service/handler.go",
+		http.NoBody,
+	)
+	require.NoError(t, err)
+
+	require.NoError(t, spec.ValidateResponse(
+		t.Context(),
+		trickyReq,
+		http.StatusCreated,
+		http.Header{"Content-Type": {"application/json"}},
+		[]byte(`{"path":"internal/service/handler.go"}`),
+	))
+}

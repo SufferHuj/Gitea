@@ -15,11 +15,13 @@ import (
 	"github.com/SufferHuj/Gitea/internal/client"
 	"github.com/SufferHuj/Gitea/internal/config"
 	"github.com/SufferHuj/Gitea/internal/contract"
+	"github.com/SufferHuj/Gitea/internal/db"
 	"github.com/SufferHuj/Gitea/internal/testdata"
 )
 
 type options struct {
 	loadOpenAPI bool
+	withDB      bool
 	noRetry     bool
 }
 
@@ -30,6 +32,13 @@ type Option func(*options)
 func WithOpenAPI() Option {
 	return func(o *options) {
 		o.loadOpenAPI = true
+	}
+}
+
+// WithDB opens a bounded read-only PostgreSQL verification store (`gitea_ro` + `pgx.ReadOnly`).
+func WithDB() Option {
+	return func(o *options) {
+		o.withDB = true
 	}
 }
 
@@ -56,6 +65,7 @@ type IsolatedUser struct {
 type Harness struct {
 	Config           config.Config
 	OpenAPI          *contract.OpenAPISpec
+	DB               *db.Store
 	AdminClient      *client.Client
 	AdminBasicClient *client.Client
 	AnonClient       *client.Client
@@ -103,12 +113,23 @@ func New(ctx context.Context, opts ...Option) (*Harness, error) {
 		anonClient = anonClient.Clone(client.WithOpenAPISpec(spec))
 	}
 
+	var dbStore *db.Store
+	if cfgOpts.withDB {
+		dbStore, err = db.NewStore(ctx, cfg.PostgresReadOnlyDSN(), 4)
+		if err != nil {
+			return nil, fmt.Errorf("init read-only postgres store: %w", err)
+		}
+	}
+
 	adminBasic := anonClient.Clone(client.WithBasicAuth(cfg.GiteaAdminUser, cfg.GiteaAdminPass))
 	ephemeralTok, _, err := adminBasic.CreateAccessToken(quietCtx, cfg.GiteaAdminUser, client.CreateTokenRequest{
 		Name:   testdata.UniqueSlug("ephemeral-admin"),
 		Scopes: []string{"all"},
 	})
 	if err != nil {
+		if dbStore != nil {
+			dbStore.Close()
+		}
 		return nil, fmt.Errorf("mint ephemeral admin PAT: %w", err)
 	}
 
@@ -117,6 +138,7 @@ func New(ctx context.Context, opts ...Option) (*Harness, error) {
 	return &Harness{
 		Config:           cfg,
 		OpenAPI:          spec,
+		DB:               dbStore,
 		AdminClient:      adminClient,
 		AdminBasicClient: adminBasic,
 		AnonClient:       anonClient,
@@ -124,9 +146,15 @@ func New(ctx context.Context, opts ...Option) (*Harness, error) {
 	}, nil
 }
 
-// Close revokes the suite's ephemeral Admin PAT using a fresh background timeout context.
+// Close revokes the suite's ephemeral Admin PAT and closes the read-only PostgreSQL pool if opened.
 func (h *Harness) Close() {
-	if h == nil || h.adminTokenID == 0 || h.AdminBasicClient == nil {
+	if h == nil {
+		return
+	}
+	if h.DB != nil {
+		h.DB.Close()
+	}
+	if h.adminTokenID == 0 || h.AdminBasicClient == nil {
 		return
 	}
 	ctx, cancel := context.WithTimeout(allurex.WithoutHTTPAttachments(context.Background()), 10*time.Second)

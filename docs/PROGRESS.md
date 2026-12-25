@@ -4,7 +4,7 @@
 
 - [x] **Фаза 1:** Тулчейн (Go + GCC + Lint v2), Docker-стенд Gitea Rootless + PostgreSQL (`gitea_ro`), Каркас `allurex` и Smoke *(завершена)*
 - [x] **Фаза 2:** Строгий HTTP-клиент (+ Unit-тесты), Контракты (Validator + OpenAPI), Harness и API/RBAC/BOLA-тесты *(завершена)*
-- [ ] **Фаза 3:** Сквозные Git-via-API бизнес-процессы и Двухуровневый Read-Only слой PostgreSQL (`pgxpool`)
+- [x] **Фаза 3:** Сквозные Git-via-API бизнес-процессы и Двухуровневый Read-Only слой PostgreSQL (`pgxpool`) *(завершена)*
 - [ ] **Фаза 4:** Асинхронные Webhooks (In-Process Receiver `:0` + Каналы + `HMAC-SHA256` + БД)
 - [ ] **Фаза 5:** Конкурентность, гонки и идемпотентность (`errgroup` + `-race`)
 - [ ] **Фаза 6:** Allure Report, GitHub Actions CI + Pages и портфолио-`README.md`
@@ -73,3 +73,18 @@
    - В `POST /api/v1/repos/{owner}/{repo}/branches` при передаче несуществующего `old_ref_name` Gitea 28.5.0 возвращает `500 Internal Server Error` (`api/v1/repo/branch.go:225` не мапит `git.ErrNotExist` на задекларированный в Swagger `404 Not Found`).
    - `DELETE /api/v1/orgs/{org}` отклоняется с ошибкой, пока у организации остаются репозитории (`user still has ownership of repositories`); в `harness.NewIsolatedOrg` добавлена предварительная очистка репозиториев организации в `t.Cleanup`.
    - `PATCH /api/v1/repos/{owner}/{repo}/issues/{index}` в Gitea возвращает `201 Created` вместо `200 OK` — учтено в `Client.UpdateIssue`.
+
+---
+
+## 4. Архитектурные решения и находки Фазы 3
+
+1. **Трёхуровневый Read-Only контур PostgreSQL (`internal/db`):**
+   - **Go-слой (`ValidateReadOnlySQL`):** лексический SQL-гард до отправки запроса в сеть разрешает только `SELECT` и немодифицирующие `WITH ... SELECT`, блокируя DML/DDL, stacked queries (`;`) и data-modifying CTE (`WITH d AS (DELETE ...) SELECT ...`).
+   - **Транзакционный слой (`pgx.ReadOnly`):** каждый запрос исполняется строго внутри `BEGIN READ ONLY` через `pgxpool` с лимитом `MaxConns = 4`.
+   - **Уровень привилегий СУБД (`gitea_ro`):** роль имеет исключительно `GRANT SELECT` и `default_transaction_read_only = on`.
+2. **Многосегментные wildcard-пути в OpenAPI-роутере (`collapseWildcardPathForRouter`):**
+   - В Swagger 2.0 Gitea маршрут Contents API описан как `/repos/{owner}/{repo}/contents/{filepath}`, где Chi-роутер Gitea принимает многосегментный путь (`internal/service/handler.go`), тогда как `gorilla/mux` в `kin-openapi` матчит `{filepath}` как один сегмент. Реализована прозрачная нормализация `RawPath` для wildcard-хвостов (`/contents/`, `/raw/`, `/media/`), сохраняющая полную валидацию JSON-схемы `FileResponse`.
+3. **Сверка REST API vs PostgreSQL в сквозном Git/PR-процессе:**
+   - Подтверждено различие имён поля коммита слияния: `merge_commit_sha` в JSON DTO `PullRequest` против `merged_commit_id` в таблице `public.pull_request`.
+   - Подтверждён запрет self-approve (`422`/`403`) при попытке автора PR заапрувить собственный PR, асинхронное обновление `public.branch` и автозакрытие связанного `Issue` по ключевому слову `Fixes #1` после `MergePullRequest`.
+   - Проверено криптографическое хранение PAT в `public.access_token`: `token_hash` (с уникальной `token_salt`) никогда не содержит plaintext `sha1`, а `token_last_eight` совпадает с суффиксом выданного токена.

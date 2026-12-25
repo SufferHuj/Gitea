@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 
 	"github.com/getkin/kin-openapi/openapi2"
@@ -109,14 +110,25 @@ func (s *OpenAPISpec) ValidateResponse(
 		return fmt.Errorf("openapi spec is nil")
 	}
 
-	route, pathParams, err := s.router.FindRoute(req)
+	matchReq := req
+	route, pathParams, err := s.router.FindRoute(matchReq)
+	if err != nil {
+		if collapsed := collapseWildcardPathForRouter(req); collapsed != nil {
+			if r2, pp2, err2 := s.router.FindRoute(collapsed); err2 == nil {
+				matchReq = collapsed
+				route = r2
+				pathParams = pp2
+				err = nil
+			}
+		}
+	}
 	if err != nil {
 		return fmt.Errorf("openapi route %s %s not found: %w", req.Method, req.URL.Path, err)
 	}
 
 	input := &openapi3filter.ResponseValidationInput{
 		RequestValidationInput: &openapi3filter.RequestValidationInput{
-			Request:    req,
+			Request:    matchReq,
 			PathParams: pathParams,
 			Route:      route,
 			Options: &openapi3filter.Options{
@@ -223,4 +235,39 @@ func relaxSchema(s *openapi3.Schema, visited map[*openapi3.Schema]struct{}) {
 	if s.AdditionalProperties.Schema != nil && s.AdditionalProperties.Schema.Value != nil {
 		relaxSchema(s.AdditionalProperties.Schema.Value, visited)
 	}
+}
+
+// collapseWildcardPathForRouter encodes multi-segment wildcard tails (such as Gitea's
+// `/api/v1/repos/{owner}/{repo}/contents/{filepath}` when filepath contains `/`) into a single
+// URL-encoded path segment so gorilla/mux matches `{filepath}` without misinterpreting owner/repo names.
+func collapseWildcardPathForRouter(req *http.Request) *http.Request {
+	if req == nil || req.URL == nil {
+		return nil
+	}
+	const reposPrefix = "/api/v1/repos/"
+	if !strings.HasPrefix(req.URL.Path, reposPrefix) {
+		return nil
+	}
+
+	// Expected layout after `/api/v1/repos/`: `<owner>/<repo>/<section>/<tail...>`
+	parts := strings.SplitN(strings.TrimPrefix(req.URL.Path, reposPrefix), "/", 4)
+	if len(parts) < 4 {
+		return nil
+	}
+	ownerSeg, repoSeg, section, tail := parts[0], parts[1], parts[2], parts[3]
+	switch section {
+	case "contents", "raw", "media":
+	default:
+		return nil
+	}
+	if !strings.Contains(tail, "/") {
+		return nil
+	}
+
+	head := reposPrefix + ownerSeg + "/" + repoSeg + "/" + section + "/"
+	cloned := req.Clone(req.Context())
+	u := *req.URL
+	u.RawPath = head + url.PathEscape(tail)
+	cloned.URL = &u
+	return cloned
 }

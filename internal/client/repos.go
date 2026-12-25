@@ -2,9 +2,11 @@ package client
 
 import (
 	"context"
+	"encoding/base64"
 	"fmt"
 	"net/http"
 	"net/url"
+	"strings"
 )
 
 // Repository models a Gitea repository DTO.
@@ -136,4 +138,145 @@ func (c *Client) GetBranch(ctx context.Context, owner, repo, branch string) (Bra
 		url.PathEscape(branch),
 	)
 	return DoJSON[Branch](ctx, c, http.MethodGet, path, nil, nil, http.StatusOK)
+}
+
+// FileCommitResponse models commit metadata returned by Gitea Contents write endpoints.
+type FileCommitResponse struct {
+	SHA     string `json:"sha"      validate:"required,len=40,hexadecimal"`
+	Message string `json:"message"`
+	HTMLURL string `json:"html_url"`
+}
+
+// ContentsResponse models file metadata and Base64-encoded content returned by Gitea Contents API.
+type ContentsResponse struct {
+	Name          string `json:"name"            validate:"required"`
+	Path          string `json:"path"            validate:"required"`
+	SHA           string `json:"sha"             validate:"required,len=40,hexadecimal"`
+	Type          string `json:"type"            validate:"required"`
+	Size          int64  `json:"size"            validate:"gte=0"`
+	Encoding      string `json:"encoding"`
+	Content       string `json:"content"`
+	LastCommitSHA string `json:"last_commit_sha"`
+}
+
+// DecodedContent decodes Base64 file contents returned by `GET /contents/{filepath}`.
+func (cr ContentsResponse) DecodedContent() ([]byte, error) {
+	normalized := strings.ReplaceAll(strings.ReplaceAll(cr.Content, "\n", ""), "\r", "")
+	out, err := base64.StdEncoding.DecodeString(normalized)
+	if err != nil {
+		return nil, fmt.Errorf("decode base64 file content for %q: %w", cr.Path, err)
+	}
+	return out, nil
+}
+
+// FileResponse models the envelope returned by `POST/PUT /api/v1/repos/{owner}/{repo}/contents/{filepath}`.
+type FileResponse struct {
+	Content ContentsResponse   `json:"content" validate:"required"`
+	Commit  FileCommitResponse `json:"commit"  validate:"required"`
+}
+
+// CreateFileRequest models `POST /api/v1/repos/{owner}/{repo}/contents/{filepath}`.
+// `Content` must be Base64-encoded.
+type CreateFileRequest struct {
+	Branch    string `json:"branch,omitempty"`
+	NewBranch string `json:"new_branch,omitempty"`
+	Message   string `json:"message,omitempty"`
+	Content   string `json:"content"`
+}
+
+// UpdateFileRequest models `PUT /api/v1/repos/{owner}/{repo}/contents/{filepath}`.
+// `Content` must be Base64-encoded and `SHA` must match the file's current blob SHA.
+type UpdateFileRequest struct {
+	Branch    string `json:"branch,omitempty"`
+	NewBranch string `json:"new_branch,omitempty"`
+	Message   string `json:"message,omitempty"`
+	Content   string `json:"content"`
+	SHA       string `json:"sha"`
+}
+
+// CreateFile calls `POST /api/v1/repos/{owner}/{repo}/contents/{filepath}`.
+func (c *Client) CreateFile(
+	ctx context.Context,
+	owner, repo, filePath string,
+	req CreateFileRequest,
+) (FileResponse, *RawResponse, error) {
+	path := fmt.Sprintf(
+		"/api/v1/repos/%s/%s/contents/%s",
+		url.PathEscape(owner),
+		url.PathEscape(repo),
+		escapePathSegments(filePath),
+	)
+	return DoJSON[FileResponse](ctx, c, http.MethodPost, path, nil, req, http.StatusCreated)
+}
+
+// CreateFileFromBytes Base64-encodes rawContent and commits a new file onto branch via Gitea Contents API.
+func (c *Client) CreateFileFromBytes(
+	ctx context.Context,
+	owner, repo, filePath, branch, message string,
+	rawContent []byte,
+) (FileResponse, *RawResponse, error) {
+	return c.CreateFile(ctx, owner, repo, filePath, CreateFileRequest{
+		Branch:  branch,
+		Message: message,
+		Content: base64.StdEncoding.EncodeToString(rawContent),
+	})
+}
+
+// UpdateFile calls `PUT /api/v1/repos/{owner}/{repo}/contents/{filepath}`.
+func (c *Client) UpdateFile(
+	ctx context.Context,
+	owner, repo, filePath string,
+	req UpdateFileRequest,
+) (FileResponse, *RawResponse, error) {
+	path := fmt.Sprintf(
+		"/api/v1/repos/%s/%s/contents/%s",
+		url.PathEscape(owner),
+		url.PathEscape(repo),
+		escapePathSegments(filePath),
+	)
+	return DoJSON[FileResponse](ctx, c, http.MethodPut, path, nil, req, http.StatusOK)
+}
+
+// UpdateFileFromBytes Base64-encodes rawContent and commits an update to an existing file identified by currentBlobSHA.
+func (c *Client) UpdateFileFromBytes(
+	ctx context.Context,
+	owner, repo, filePath, branch, message, currentBlobSHA string,
+	rawContent []byte,
+) (FileResponse, *RawResponse, error) {
+	return c.UpdateFile(ctx, owner, repo, filePath, UpdateFileRequest{
+		Branch:  branch,
+		Message: message,
+		SHA:     currentBlobSHA,
+		Content: base64.StdEncoding.EncodeToString(rawContent),
+	})
+}
+
+// GetFileContents calls `GET /api/v1/repos/{owner}/{repo}/contents/{filepath}?ref={ref}`.
+func (c *Client) GetFileContents(
+	ctx context.Context,
+	owner, repo, filePath, ref string,
+) (ContentsResponse, *RawResponse, error) {
+	path := fmt.Sprintf(
+		"/api/v1/repos/%s/%s/contents/%s",
+		url.PathEscape(owner),
+		url.PathEscape(repo),
+		escapePathSegments(filePath),
+	)
+	var q url.Values
+	if strings.TrimSpace(ref) != "" {
+		q = url.Values{"ref": {ref}}
+	}
+	return DoJSON[ContentsResponse](ctx, c, http.MethodGet, path, q, nil, http.StatusOK)
+}
+
+func escapePathSegments(rawPath string) string {
+	trimmed := strings.Trim(rawPath, "/")
+	if trimmed == "" {
+		return ""
+	}
+	parts := strings.Split(trimmed, "/")
+	for i, part := range parts {
+		parts[i] = url.PathEscape(part)
+	}
+	return strings.Join(parts, "/")
 }
