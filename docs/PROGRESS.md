@@ -6,7 +6,7 @@
 - [x] **Фаза 2:** Строгий HTTP-клиент (+ Unit-тесты), Контракты (Validator + OpenAPI), Harness и API/RBAC/BOLA-тесты *(завершена)*
 - [x] **Фаза 3:** Сквозные Git-via-API бизнес-процессы и Двухуровневый Read-Only слой PostgreSQL (`pgxpool`) *(завершена)*
 - [x] **Фаза 4:** Асинхронные Webhooks (In-Process Receiver `:0` + Каналы + `HMAC-SHA256` + БД) *(завершена)*
-- [ ] **Фаза 5:** Конкурентность, гонки и идемпотентность (`errgroup` + `-race`)
+- [x] **Фаза 5:** Конкурентность, гонки и идемпотентность (`errgroup` + `-race`) *(завершена)*
 - [ ] **Фаза 6:** Allure Report, GitHub Actions CI + Pages и портфолио-`README.md`
 
 ---
@@ -103,3 +103,20 @@
    - Покрыты события `issues`, `push`, `pull_request` и ручной тестовый триггер `POST /repos/{owner}/{repo}/hooks/{id}/tests` (`TriggerRepoHookTest`).
    - Вместо хрупких `time.Sleep`/`time.After` на отсутствие события используется sentinel-паттерн: сначала триггерится отфильтрованный `push`, следом — подписанный `issues`; проверяется, что в канал и в таблицу `public.hook_task` поступила ровно 1 запись `issues` (0 записей `push`).
    - Для всех сценариев сверяются обе таблицы PostgreSQL: `public.hook_task` (`event_type`, `is_delivered`, `is_succeed`, JSON `response_content`) и `public.webhook` (`last_status = 1` при `200 OK` и `last_status = 2` при `500 Internal Server Error`).
+
+---
+
+## 6. Архитектурные решения и находки Фазы 5 (`tests/concurrency`)
+
+1. **Потокобезопасная барьерная оркестрация (`errgroup` + `readyWg` + `close(startCh)` + `WithNoRetry()`):**
+   - Весь пакет `tests/concurrency` инициализируется с `harness.WithNoRetry()` и дополнительно клонирует клиентов с `client.WithNoRetry()`, исключая скрытые HTTP-повторы при замерах гонок.
+   - Внутри дочерних горутин `errgroup` никогда не вызываются `require.*`/`t.FailNow()` (соблюдение контракта `testing.T` и `testifylint`): результаты каждого воркера пишутся в предвыделенный слот `results[idx]` без lock-контеншена, а HTTP-спам подавляется через `allurex.WithoutHTTPAttachments(ctx)` с прикреплением единого агрегированного JSON-отчёта (`status_histogram`, тайминги, счётчики TOCTOU, сверка с БД).
+2. **Атомарность аллокации `issue_index` и изоляция Webhook Fan-Out под нагрузкой:**
+   - **Parallel Issue Burst (15 горутин):** все 15 конкурентных `POST /issues` завершаются с `201 Created`, формируя строго непрерывную последовательность `1..15` без пропусков и дубликатов как в REST API, так и в `public.issue (repo_id, index)` и денормализованном счётчике `public.repository.num_issues == 15`.
+   - **Parallel Webhook Fan-Out (8 горутин / 8 репозиториев / 8 секретов):** одновременная отправка событий на мультиплексированный `webhook.Server` подтверждает `0` cross-talk между каналами, валидность индивидуальных `HMAC-SHA256` подписей (и отклонение подписи соседним секретом), `0` потерянных доставок и корректную запись `hook_task` + `webhook.last_status = 1`.
+3. **Четыре реальных TOCTOU-дефекта HTTP-слоя Gitea 28.5.0 при 100% сохранности ACID-инвариантов PostgreSQL и Git:**
+   - При одновременном старте горутин по закрытию `startCh` запросы успевают пройти неатомарные pre-check проверки Gitea до коммита победившей транзакции; уровень хранения (PostgreSQL / Git ref lock) надёжно блокирует порчу данных, но контроллеры Gitea 28.5.0 не мапят ошибки конкурентного отказа в `409`/`404`, отдавая `500 Internal Server Error` внутри окна гонки (тогда как повторный вызов сразу после завершения гонки детерминированно возвращает `409` / `404` / идемпотентный `201`):
+     1. `POST /api/v1/user/repos` (`routers/api/v1/repo/repo.go:257`): нарушение уникального индекса `UQE_repository_s (SQLSTATE 23505)` → строго `1 × 201 Created` и `COUNT(*) = 1` в `public.repository`, post-race вызов → `409 Conflict`.
+     2. `POST /api/v1/repos/{owner}/{repo}/branches` (`routers/api/v1/repo/branch.go:258`): отказ атомарной блокировки Git ref (`PushRejected: cannot lock ref ... reference already exists`) → строго `1 × 201 Created` и `COUNT(*) = 1` в `public.branch`, post-race вызов → `409 Conflict`.
+     3. `PATCH /api/v1/repos/{owner}/{repo}/issues/{index}` с `{"state":"closed"}` (`routers/api/v1/repo/issue.go:961`): оптимистичный SQL-гард `WHERE is_closed = false` возвращает `ErrIssueAlreadyChanged ("the issue is already changed")`, предотвращая двойной инкремент `public.repository.num_closed_issues == 1`, post-race вызов → идемпотентный `201 Created (state="closed")`.
+     4. `DELETE /api/v1/repos/{owner}/{repo}` (`routers/api/v1/repo/repo.go:1162`): запросы, прошедшие `RepoAssignment` middleware до удаления строки победителем, получают немапленный `ErrRepoNotExist` → строго `1 × 204 No Content` и `COUNT(*) = 0` в `public.repository`, post-race вызов → `404 Not Found`.

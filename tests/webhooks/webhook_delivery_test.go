@@ -218,26 +218,9 @@ func TestWebhook_AsyncDeliveryAndHMACVerification(t *testing.T) {
 			secret := "wh-secret-" + testdata.UniqueSlug("pr")
 			sub := suite.SubscribeWebhook(t, secret)
 
-			var hook client.Hook
-			allurex.Step(ctx, "Register repository webhook for 'pull_request' events", func(stepCtx context.Context) {
-				created, _, err := owner.Client.CreateRepoHook(stepCtx, owner.Username, repo.Name, client.CreateHookRequest{
-					Type:   "gitea",
-					Active: true,
-					Events: []string{"pull_request"},
-					Config: map[string]string{
-						"url":          sub.CallbackURL(),
-						"content_type": "json",
-						"secret":       secret,
-					},
-				})
-				require.NoError(t, err)
-				hook = created
-			})
-
 			featBranch := testdata.UniqueBranchName("wh-pr")
 			var commitResp client.FileResponse
-			var pr client.PullRequest
-			allurex.Step(ctx, "Create feature branch, commit change, and open Pull Request", func(stepCtx context.Context) {
+			allurex.Step(ctx, "Create feature branch, commit change, and await pushUpdate sync in public.branch", func(stepCtx context.Context) {
 				_, _, err := owner.Client.CreateBranch(stepCtx, owner.Username, repo.Name, client.CreateBranchRequest{
 					NewBranchName: featBranch,
 					OldRefName:    "main",
@@ -255,6 +238,33 @@ func TestWebhook_AsyncDeliveryAndHMACVerification(t *testing.T) {
 				)
 				require.NoError(t, err)
 				commitResp = createdCommit
+
+				// Wait until Gitea's async `pushUpdate` worker records the new commit SHA in `public.branch`
+				// before opening the PR, preventing a delayed `pushUpdate` from emitting a trailing
+				// `pull_request` `"action":"synchronized"` event under heavy parallel load.
+				pollCtx := allurex.WithoutHTTPAttachments(stepCtx)
+				require.EventuallyWithT(t, func(collect *assert.CollectT) {
+					brRow, dbErr := suite.DB.GetBranchByRepoAndName(pollCtx, repo.ID, featBranch)
+					require.NoError(collect, dbErr)
+					assert.Equal(collect, commitResp.Commit.SHA, brRow.CommitID)
+				}, 5*time.Second, 50*time.Millisecond)
+			})
+
+			var hook client.Hook
+			var pr client.PullRequest
+			allurex.Step(ctx, "Register 'pull_request' webhook and open Pull Request", func(stepCtx context.Context) {
+				createdHook, _, err := owner.Client.CreateRepoHook(stepCtx, owner.Username, repo.Name, client.CreateHookRequest{
+					Type:   "gitea",
+					Active: true,
+					Events: []string{"pull_request"},
+					Config: map[string]string{
+						"url":          sub.CallbackURL(),
+						"content_type": "json",
+						"secret":       secret,
+					},
+				})
+				require.NoError(t, err)
+				hook = createdHook
 
 				createdPR, _, err := owner.Client.CreatePullRequest(stepCtx, owner.Username, repo.Name, client.CreatePullRequestRequest{
 					Title: "Webhook PR event verification",
@@ -310,7 +320,20 @@ func TestWebhook_AsyncDeliveryAndHMACVerification(t *testing.T) {
 					db.HookStatusSucceed,
 					"",
 				)
-				assert.Empty(t, sub.Drain())
+				// Gitea asynchronously initializes `refs/pull/{index}/head`, which may emit a trailing
+				// `pull_request_sync` (`"action":"synchronized"`) before teardown; if it already arrived,
+				// validate its HMAC-SHA256 signature and PR identity rather than racing against queue timing.
+				for _, extra := range sub.Drain() {
+					require.NoError(t, sub.VerifyHMAC(extra))
+					assert.Equal(t, "pull_request", extra.Event)
+					var syncPayload struct {
+						Action string `json:"action"`
+						Number int64  `json:"number"`
+					}
+					require.NoError(t, json.Unmarshal(extra.Body, &syncPayload))
+					assert.Equal(t, "synchronized", syncPayload.Action)
+					assert.Equal(t, pr.Number, syncPayload.Number)
+				}
 			})
 		},
 			allure.WithEpic("Asynchronous Event-Driven Architecture"),
