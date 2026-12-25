@@ -1,0 +1,258 @@
+name: Go QA Quality Gate & Allure Report
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  quality-gate:
+    name: Static Analysis, Vuln Scan & Unit Tests (-race)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Go from go.mod
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Install golangci-lint v2.16.0 (SHA-256 verified)
+        run: |
+          set -euo pipefail
+          LINT_VER="2.16.0"
+          LINT_SHA256="9bb2f6f4a1d527a30f4dbf185efcb6435e86578f3bef62eb0a476467ca15e758"
+          TARBALL="golangci-lint-${LINT_VER}-linux-amd64.tar.gz"
+          curl -fsSL "https://github.com/golangci/golangci-lint/releases/download/v${LINT_VER}/${TARBALL}" -o "/tmp/${TARBALL}"
+          echo "${LINT_SHA256}  /tmp/${TARBALL}" | sha256sum -c -
+          tar -xzf "/tmp/${TARBALL}" -C /tmp
+          GOBIN="$(go env GOPATH)/bin"
+          install -Dm 0755 "/tmp/golangci-lint-${LINT_VER}-linux-amd64/golangci-lint" "${GOBIN}/golangci-lint"
+          echo "${GOBIN}" >> "${GITHUB_PATH}"
+          "${GOBIN}/golangci-lint" --version
+
+      - name: Verify formatting & run static linters
+        run: |
+          set -euo pipefail
+          golangci-lint fmt --diff
+          golangci-lint run ./...
+
+      - name: Run govulncheck vulnerability scan
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
+
+      - name: Run unit test suites under Go race detector
+        run: |
+          set -uo pipefail
+          mkdir -p test-logs
+          CGO_ENABLED=1 go test -race -count=1 -json ./cmd/cisummary/... ./internal/... | tee test-logs/unit.jsonl
+          UNIT_EXIT=${PIPESTATUS[0]}
+          set -e
+          go run ./cmd/cisummary \
+            -title "Unit & Static Quality Gate (-race)" \
+            test-logs/unit.jsonl
+          exit "${UNIT_EXIT}"
+
+  e2e-suite:
+    name: E2E API, Contract, DB, Webhook & Concurrency Suite (-race)
+    runs-on: ubuntu-latest
+    needs: [quality-gate]
+    timeout-minutes: 15
+    env:
+      CGO_ENABLED: "1"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Go from go.mod
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Prepare environment and boot Gitea + PostgreSQL 16 SUT
+        run: |
+          set -euo pipefail
+          sudo systemctl stop postgresql || true
+          cp .env.example .env
+          go run ./cmd/sut up
+          go run ./cmd/sut status
+
+      - name: Run parallel E2E suites and isolated Concurrency/Race suite
+        id: run-e2e
+        run: |
+          set -uo pipefail
+          export ALLURE_RESULTS_DIR="${GITHUB_WORKSPACE}/allure-results"
+          mkdir -p "${ALLURE_RESULTS_DIR}" "${GITHUB_WORKSPACE}/test-logs"
+
+          go test -race -count=1 -json \
+            ./tests/smoke/... \
+            ./tests/api/... \
+            ./tests/workflow/... \
+            ./tests/webhooks/... | tee "${GITHUB_WORKSPACE}/test-logs/e2e-core.jsonl"
+          CORE_EXIT=${PIPESTATUS[0]}
+
+          go test -race -count=1 -json \
+            ./tests/concurrency/... | tee "${GITHUB_WORKSPACE}/test-logs/e2e-concurrency.jsonl"
+          CONC_EXIT=${PIPESTATUS[0]}
+
+          set -e
+          OWNER_LOWER=$(echo "${GITHUB_REPOSITORY_OWNER}" | tr '[:upper:]' '[:lower:]')
+          REPO_NAME="${GITHUB_REPOSITORY#*/}"
+          PAGES_URL="https://${OWNER_LOWER}.github.io/${REPO_NAME}/"
+
+          go run ./cmd/cisummary \
+            -results-dir "${ALLURE_RESULTS_DIR}" \
+            -report-url "${PAGES_URL}" \
+            -title "E2E API, OpenAPI Contract, PostgreSQL, Webhook & Concurrency Suite (-race)" \
+            "${GITHUB_WORKSPACE}/test-logs/e2e-core.jsonl" \
+            "${GITHUB_WORKSPACE}/test-logs/e2e-concurrency.jsonl"
+
+          if [ "${CORE_EXIT}" -ne 0 ] || [ "${CONC_EXIT}" -ne 0 ]; then
+            exit 1
+          fi
+
+      - name: Audit Allure artifacts for zero credential leaks
+        id: secret-audit
+        if: always() && steps.run-e2e.outcome != 'skipped'
+        run: |
+          set -euo pipefail
+          ALLURE_DIR="${GITHUB_WORKSPACE}/allure-results"
+          FILE_COUNT=$(find "${ALLURE_DIR}" -maxdepth 1 -type f 2>/dev/null | wc -l)
+          echo "Auditing ${FILE_COUNT} Allure result files for credential leaks..."
+          if [ "${FILE_COUNT}" -lt 50 ]; then
+            echo "::error::Expected at least 50 Allure result files, found ${FILE_COUNT}"
+            rm -rf "${ALLURE_DIR}"
+            exit 1
+          fi
+          if grep -RInE 'GiteaAdminPass!2026|QaGitea!|bola-webhook-secret|oas-hook-secret|wh-secret-|gitea_ro_secret|gitea_rw_secret' "${ALLURE_DIR}"; then
+            echo "::error::Plaintext secret leak detected inside allure-results! Purging artifacts."
+            rm -rf "${ALLURE_DIR}"
+            exit 1
+          fi
+          echo "Secret audit PASSED: 0 leaks across ${FILE_COUNT} artifacts."
+
+      - name: Audit PostgreSQL for zero leftover test entities
+        run: |
+          set -euo pipefail
+          LEFTOVERS=$(docker exec qa-go-gitea-postgres-1 psql -U gitea_ro -d gitea -tAc "
+            SELECT
+              (SELECT COUNT(*) FROM public.\"user\" WHERE lower_name <> 'gitea_admin') +
+              (SELECT COUNT(*) FROM public.repository) +
+              (SELECT COUNT(*) FROM public.access_token) +
+              (SELECT COUNT(*) FROM public.webhook);
+          " | tr -d '[:space:]')
+          echo "Total leftover entities in PostgreSQL: ${LEFTOVERS}"
+          if [ "${LEFTOVERS}" != "0" ]; then
+            echo "::error::Non-zero leftover entities (${LEFTOVERS}) found in PostgreSQL after test teardown!"
+            exit 1
+          fi
+
+      - name: Dump SUT container logs on failure
+        if: failure()
+        run: docker compose -f docker/docker-compose.gitea.yml logs --tail=150
+
+      - name: Tear down Docker SUT stand
+        if: always()
+        run: go run ./cmd/sut down
+
+      - name: Upload raw allure-results artifact
+        if: always() && steps.secret-audit.outcome == 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          name: allure-results
+          path: allure-results/
+          if-no-files-found: error
+          retention-days: 14
+
+  build-allure-report:
+    name: Build Allure HTML Report (with Trend History)
+    runs-on: ubuntu-latest
+    needs: [e2e-suite]
+    if: always() && (needs.e2e-suite.result == 'success' || needs.e2e-suite.result == 'failure')
+    timeout-minutes: 10
+    steps:
+      - name: Download allure-results artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: allure-results
+          path: allure-results
+
+      - name: Setup Temurin Java 21 for Allure CLI
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Install Allure CLI 2.35.1 (SHA-256 verified)
+        run: |
+          set -euo pipefail
+          ALLURE_VER="2.35.1"
+          ALLURE_SHA256="b40c6f1f82f8b945d8b1454beb1e641f196004241e8720299aee862218bdaca6"
+          curl -fsSL "https://github.com/allure-framework/allure2/releases/download/${ALLURE_VER}/allure-${ALLURE_VER}.tgz" -o /tmp/allure.tgz
+          echo "${ALLURE_SHA256}  /tmp/allure.tgz" | sha256sum -c -
+          sudo tar -xzf /tmp/allure.tgz -C /opt
+          echo "/opt/allure-${ALLURE_VER}/bin" >> "${GITHUB_PATH}"
+
+      - name: Restore Allure trend history from published GitHub Pages
+        run: |
+          set -euo pipefail
+          OWNER_LOWER=$(echo "${GITHUB_REPOSITORY_OWNER}" | tr '[:upper:]' '[:lower:]')
+          REPO_NAME="${GITHUB_REPOSITORY#*/}"
+          BASE_HISTORY_URL="https://${OWNER_LOWER}.github.io/${REPO_NAME}/history"
+          mkdir -p allure-results/history
+          for FILE in history.json history-trend.json duration-trend.json retry-trend.json categories-trend.json; do
+            if curl -fsSL "${BASE_HISTORY_URL}/${FILE}" -o "allure-results/history/${FILE}" 2>/dev/null && jq empty "allure-results/history/${FILE}" >/dev/null 2>&1; then
+              echo "Restored trend history: ${FILE}"
+            else
+              rm -f "allure-results/history/${FILE}"
+            fi
+          done
+
+      - name: Generate Allure HTML report
+        run: allure generate allure-results -o allure-report --clean
+
+      - name: Upload downloadable Allure HTML report artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: allure-html-report
+          path: allure-report/
+          retention-days: 14
+
+      - name: Upload GitHub Pages artifact (main branch only)
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: allure-report
+
+  deploy-allure-pages:
+    name: Deploy Allure Report to GitHub Pages
+    runs-on: ubuntu-latest
+    needs: [build-allure-report]
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && needs.build-allure-report.result == 'success'
+    timeout-minutes: 5
+    permissions:
+      pages: write
+      id-token: write
+    concurrency:
+      group: "allure-github-pages"
+      cancel-in-progress: false
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Configure GitHub Pages
+        uses: actions/configure-pages@v5
+        with:
+          enablement: true
+
+      - name: Deploy Allure Report to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

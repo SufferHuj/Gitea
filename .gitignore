@@ -10,9 +10,10 @@ dist/
 *.out
 coverage.*
 
-# Allure artifacts
+# Allure & test log artifacts
 allure-results/
 allure-report/
+test-logs/
 
 # IDE / OS
 .idea/

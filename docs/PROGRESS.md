@@ -7,7 +7,7 @@
 - [x] **Фаза 3:** Сквозные Git-via-API бизнес-процессы и Двухуровневый Read-Only слой PostgreSQL (`pgxpool`) *(завершена)*
 - [x] **Фаза 4:** Асинхронные Webhooks (In-Process Receiver `:0` + Каналы + `HMAC-SHA256` + БД) *(завершена)*
 - [x] **Фаза 5:** Конкурентность, гонки и идемпотентность (`errgroup` + `-race`) *(завершена)*
-- [ ] **Фаза 6:** Allure Report, GitHub Actions CI + Pages и портфолио-`README.md`
+- [x] **Фаза 6:** Allure Report, GitHub Actions CI + Pages и портфолио-`README.md` *(завершена)*
 
 ---
 
@@ -120,3 +120,15 @@
      2. `POST /api/v1/repos/{owner}/{repo}/branches` (`routers/api/v1/repo/branch.go:258`): отказ атомарной блокировки Git ref (`PushRejected: cannot lock ref ... reference already exists`) → строго `1 × 201 Created` и `COUNT(*) = 1` в `public.branch`, post-race вызов → `409 Conflict`.
      3. `PATCH /api/v1/repos/{owner}/{repo}/issues/{index}` с `{"state":"closed"}` (`routers/api/v1/repo/issue.go:961`): оптимистичный SQL-гард `WHERE is_closed = false` возвращает `ErrIssueAlreadyChanged ("the issue is already changed")`, предотвращая двойной инкремент `public.repository.num_closed_issues == 1`, post-race вызов → идемпотентный `201 Created (state="closed")`.
      4. `DELETE /api/v1/repos/{owner}/{repo}` (`routers/api/v1/repo/repo.go:1162`): запросы, прошедшие `RepoAssignment` middleware до удаления строки победителем, получают немапленный `ErrRepoNotExist` → строго `1 × 204 No Content` и `COUNT(*) = 0` в `public.repository`, post-race вызов → `404 Not Found`.
+
+---
+
+## 7. Архитектурные решения Фазы 6 (`cmd/cisummary`, CI/CD и Allure GitHub Pages)
+
+1. **Агрегатор `cmd/cisummary` (+ unit-тесты `cmd/cisummary/main_test.go`):**
+   - Парсит один или несколько потоков `go test -json` с буфером `4 MiB` на строку и дедупликацией родительских `t.Run`-контейнеров (считаются только листовые тест-кейсы, совпадая с метриками Allure).
+   - Публикует в `GITHUB_STEP_SUMMARY` сводную Markdown-таблицу по пакетам, упавшим тестам и топ-5 самым долгим тестам, а также обогащает `allure-results/` файлами `environment.properties`, `categories.json` (5 доменных категорий) и `executor.json` со ссылками на CI run и GitHub Pages.
+2. **Четырёхстадийный пайплайн `.github/workflows/ci.yml`:**
+   - `quality-gate`: установка `golangci-lint v2.16.0` с проверкой SHA-256, `fmt --diff`, `run ./...`, `govulncheck` и unit-тесты (`./cmd/cisummary/... ./internal/...`) под `-race`.
+   - `e2e-suite`: подъём стенда через `go run ./cmd/sut up`, двухэтапный прогон (`smoke/api/workflow/webhooks` параллельно + `concurrency` изолированно) с единым `ALLURE_RESULTS_DIR`, после чего автоматические CI-гарды проверяют **0 утечек секретов** в артефактах Allure и **0 остаточных записей** в PostgreSQL.
+   - `build-allure-report` и `deploy-allure-pages`: загрузка Allure CLI `2.35.1` с проверкой SHA-256, подтягивание `history/*.json` с опубликованного GitHub Pages для сохранения графиков трендов и защищённый деплой отчёта только из ветки `main`.
