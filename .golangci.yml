@@ -1,0 +1,47 @@
+version: "2"
+
+run:
+  timeout: 5m
+  tests: true
+
+linters:
+  default: standard
+  enable:
+    - bodyclose
+    - contextcheck
+    - copyloopvar
+    - errcheck
+    - errorlint
+    - gosec
+    - noctx
+    - staticcheck
+    - testifylint
+    - thelper
+    - tparallel
+  settings:
+    testifylint:
+      enable-all: true
+    errorlint:
+      errorf: true
+      asserts: true
+      comparison: true
+  exclusions:
+    rules:
+      # Allow subprocess execution with controlled arguments in our SUT orchestrator CLI.
+      - path: '^cmd/sut/'
+        linters:
+          - gosec
+        text: "G204"
+      # Synthetic credential fixtures in *_test.go validate redaction, DSN escaping, and HMAC signing.
+      - path: '_test\.go$'
+        linters:
+          - gosec
+        text: "G101"
+
+formatters:
+  enable:
+    - gofmt
+    - goimports
+  settings:
+    gofmt:
+      simplify: true

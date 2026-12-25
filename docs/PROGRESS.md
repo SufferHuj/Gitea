@@ -1,0 +1,75 @@
+# QA Go Gitea — Архитектурный журнал и прогресс по фазам
+
+## Статус фаз
+
+- [x] **Фаза 1:** Тулчейн (Go + GCC + Lint v2), Docker-стенд Gitea Rootless + PostgreSQL (`gitea_ro`), Каркас `allurex` и Smoke *(завершена)*
+- [x] **Фаза 2:** Строгий HTTP-клиент (+ Unit-тесты), Контракты (Validator + OpenAPI), Harness и API/RBAC/BOLA-тесты *(завершена)*
+- [ ] **Фаза 3:** Сквозные Git-via-API бизнес-процессы и Двухуровневый Read-Only слой PostgreSQL (`pgxpool`)
+- [ ] **Фаза 4:** Асинхронные Webhooks (In-Process Receiver `:0` + Каналы + `HMAC-SHA256` + БД)
+- [ ] **Фаза 5:** Конкурентность, гонки и идемпотентность (`errgroup` + `-race`)
+- [ ] **Фаза 6:** Allure Report, GitHub Actions CI + Pages и портфолио-`README.md`
+
+---
+
+## 1. Зафиксированные версии тулчейна и инфраструктуры
+
+| Компонент | Версия | Примечание |
+|---|---|---|
+| **Go** | `1.27.5` (`windows/amd64`) | Модуль `github.com/SufferHuj/qa-go-gitea` |
+| **C-компилятор (Windows)** | `MinGW-w64 GCC 16.2.0` (POSIX SEH UCRT) | Обеспечивает `CGO_ENABLED=1` для полноценного `go test -race` |
+| **Linter** | `golangci-lint 2.16.0` | Конфигурация `version: "2"` (`.golangci.yml`, проверки `run` и `fmt --diff`) |
+| **Allure Go / CLI** | `allure-framework/allure-go/commons v1.3.1` / `Allure CLI 2.35.1` | Проверена прямая совместимость генерации HTML-отчёта |
+| **Контракты и данные** | `validator/v10 v10.30.6`, `kin-openapi v0.154.0`, `gofakeit/v7 v7.20.3` | Двухуровневая валидация DTO + живой `/swagger.v1.json` |
+| **Gitea SUT** | `gitea/gitea:28.5.0-rootless` | Multi-arch (`linux/amd64`, `linux/arm64`), UID 1000 (`git`), конфиг `/etc/gitea/app.ini` |
+| **PostgreSQL SUT** | `postgres:16-alpine` | Multi-arch (`linux/amd64`, `linux/arm64`), healthcheck + параметризованный init-скрипт `01-readonly-role.sh` (`gitea_ro`) |
+
+---
+
+## 2. Результаты живой разведки стенда (Фаза 1)
+
+### 2.1. Health, API и OpenAPI / Swagger (`/swagger.v1.json`)
+- `GET /api/healthz` → `200 OK`, JSON `{"status":"pass","description":"Gitea: Git with a cup of tea","checks":{"database:ping":[...],"cache:ping":[...]}}`.
+- `GET /api/v1/version` → `200 OK`, JSON `{"version":"28.5.0"}`.
+- `GET /swagger.v1.json` отдаёт **Swagger 2.0** (`basePath: "/api/v1"`, **342 пути**).
+- Конвертация `openapi2conv.ToV3(&docV2)` проходит без ошибок; для стабильного матчинга запросов вида `http://127.0.0.1:3000/api/v1/...` через `gorillamux.NewRouter(docV3)` необходимо нормализовать `docV3.Servers = openapi3.Servers{{URL: "/api/v1"}}`.
+
+### 2.2. Сетевая доставка Webhooks (Docker Container → Windows Host Ephemeral Port)
+- Проверена реальная асинхронная доставка события `issues` из контейнера `gitea/gitea:28.5.0-rootless` на эфемерный порт хоста `0.0.0.0:0` (`http://host.docker.internal:<port>/hooks/...`):
+  - Windows Firewall не блокирует входящий запрос от Docker Desktop к тестовому процессу;
+  - В Gitea 28.x настройка SSRF allowlist перенесена из `[webhook]` в `[security]`: используем `GITEA__security__ALLOWED_HOST_LIST=private,loopback,host.docker.internal`;
+  - Заголовок `X-Gitea-Signature` содержит **64-символьный lowercase raw hex** (`HMAC-SHA256` по сырому телу запроса **без** префикса `sha256=`), также присутствуют `X-Gitea-Event` и `X-Gitea-Delivery` (UUID).
+
+### 2.3. Фактическая схема таблиц и индексов PostgreSQL
+- **Двухуровневая защита `gitea_ro` подтверждена:**
+  1. Любой DML по умолчанию отклоняется с `SQLSTATE 25006` (`cannot execute DELETE in a read-only transaction`).
+  2. Даже при попытке принудительного `SET transaction_read_only = off` / `AccessMode: pgx.ReadWrite` СУБД отклоняет мутацию с `SQLSTATE 42501` (`permission denied for table ...`).
+- **Ключевые колонки целевых таблиц (`public`):**
+  - `"user"` *(зарезервированное слово — экранировать кавычками!)*: `id`, `lower_name`, `name`, `email`, `passwd`, `passwd_hash_algo`, `salt`, `is_active`, `is_admin`, `prohibit_login`, `num_repos`.
+  - `access_token`: `id`, `uid`, `name`, `token_hash`, `token_salt`, `token_last_eight`, `scope`, `created_unix`, `updated_unix` *(подтверждено: plaintext токен не хранится в БД)*.
+  - `repository`: `id`, `owner_id`, `owner_name`, `lower_name`, `name`, `default_branch`, `num_issues`, `num_closed_issues`, `num_pulls`, `num_closed_pulls`, `is_private`, `is_empty`.
+  - `branch`: `id`, `repo_id`, `name`, `commit_id`, `commit_message`, `pusher_id`, `is_deleted`.
+  - `issue`: `id`, `repo_id`, `index`, `poster_id`, `name`, `content`, `is_closed`, `is_pull`, `num_comments`, `closed_unix`.
+  - `pull_request`: `id`, `status`, `issue_id`, `index`, `head_repo_id`, `base_repo_id`, `head_branch`, `base_branch`, `has_merged`, `merged_commit_id`, `merger_id`, `merged_unix`.
+  - `webhook`: `id`, `repo_id`, `owner_id`, `url`, `http_method`, `content_type`, `secret`, `events`, `is_active`, `type`, `last_status`.
+  - `hook_task`: `id`, `hook_id`, `uuid`, `payload_content`, `event_type`, `is_delivered`, `delivered`, `is_succeed`, `request_content`, `response_content` *(HTTP-код ответа ресивера хранится в JSON-строке `response_content`, например `{"status":200,"headers":{...},"body":"..."}`)*.
+- **Уникальные индексы (критично для Фазы 5 — Race & Concurrency):**
+  - `public."user"`: `UQE_user_lower_name (lower_name)`, `UQE_user_name (name)`.
+  - `public.repository`: `UQE_repository_s (owner_id, lower_name)`.
+  - `public.branch`: `UQE_branch_s (repo_id, name)`.
+  - `public.issue`: `UQE_issue_repo_index (repo_id, index)`.
+  - `public.label`: **только `label_pkey (id)` — уникального индекса на `(repo_id, name)` в Gitea НЕТ!** Поэтому `Duplicate Create Race` в Фазе 5 строим на `repository` и `branch` (или `organization`/`"user"`), где уникальность строго гарантирована на уровне БД.
+
+---
+
+## 3. Архитектурные решения и находки Фазы 2
+
+1. **Цепочка `RoundTripper` (`authTransport -> allureTransport -> retryTransport -> baseTransport`):**
+   - `authTransport` клонирует `*http.Request` (соблюдая контракт иммутабельности `net/http`) и выставляет `token` или `Basic` до снятия Allure-снапшота, благодаря чему в отчёте видно наличие заголовка `Authorization: [REDACTED]`, но секрет никогда не утекает.
+   - `retryTransport` ретраит **только идемпотентные** `GET`/`HEAD`/`OPTIONS` на транзиентных `502`/`503`/`504` и сетевых сбоях; неидемпотентные методы и `500 Internal Server Error` не ретраятся, чтобы не маскировать дефекты SUT.
+2. **Нормализация `Nullable` при конвертации Swagger 2.0 → OpenAPI 3.0 (`internal/contract/openapi.go`):**
+   - В Swagger 2.0 нет атрибута `nullable`, тогда как Go-сервер Gitea сериализует `nil`-слайсы и `nil`-указатели (`Issue.assignee`, `Issue.milestone`, `PayloadCommit.removed`, `PayloadCommit.verification.signer` и др.) в JSON `null`.
+   - Реализован рекурсивный проход `relaxSwagger2OptionalNullability`, выставляющий `Nullable = true` только для **необязательных** (не входящих в `required`) полей объекта при полном сохранении строгой проверки типов, форматов и обязательных полей.
+3. **Найденные реальные особенности и дефекты Gitea 28.5.0:**
+   - В `POST /api/v1/repos/{owner}/{repo}/branches` при передаче несуществующего `old_ref_name` Gitea 28.5.0 возвращает `500 Internal Server Error` (`api/v1/repo/branch.go:225` не мапит `git.ErrNotExist` на задекларированный в Swagger `404 Not Found`).
+   - `DELETE /api/v1/orgs/{org}` отклоняется с ошибкой, пока у организации остаются репозитории (`user still has ownership of repositories`); в `harness.NewIsolatedOrg` добавлена предварительная очистка репозиториев организации в `t.Cleanup`.
+   - `PATCH /api/v1/repos/{owner}/{repo}/issues/{index}` в Gitea возвращает `201 Created` вместо `200 OK` — учтено в `Client.UpdateIssue`.

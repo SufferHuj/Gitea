@@ -1,0 +1,21 @@
+# Local environment overrides
+.env
+.env.local
+
+# Build & test artifacts
+bin/
+dist/
+*.exe
+*.test
+*.out
+coverage.*
+
+# Allure artifacts
+allure-results/
+allure-report/
+
+# IDE / OS
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
