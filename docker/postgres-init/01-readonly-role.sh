@@ -14,6 +14,8 @@ CREATE ROLE :"ro_user" WITH LOGIN PASSWORD :'ro_pass';
 
 GRANT CONNECT ON DATABASE :"db_name" TO :"ro_user";
 GRANT USAGE ON SCHEMA public TO :"ro_user";
+GRANT SELECT ON ALL TABLES IN SCHEMA public TO :"ro_user";
+GRANT SELECT ON ALL SEQUENCES IN SCHEMA public TO :"ro_user";
 
 ALTER DEFAULT PRIVILEGES FOR ROLE :"rw_user" IN SCHEMA public
     GRANT SELECT ON TABLES TO :"ro_user";

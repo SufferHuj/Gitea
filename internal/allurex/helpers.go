@@ -210,18 +210,6 @@ func AttachJSON(ctx context.Context, name string, raw []byte) {
 	sc.raw.Attachment(name, sanitized, "application/json")
 }
 
-// AttachText sanitizes bearer/token/basic patterns and attaches plain text to the active Allure scope.
-func AttachText(ctx context.Context, name, content string) {
-	sc := FromContext(ctx)
-	if sc == nil || sc.raw == nil {
-		return
-	}
-	sanitized := RedactText(content)
-	sc.mu.Lock()
-	defer sc.mu.Unlock()
-	sc.raw.Attachment(name, []byte(sanitized), "text/plain")
-}
-
 // AttachHTTPExchange sanitizes headers, URL credentials, and bodies of an HTTP call and attaches
 // a single structured JSON artifact when HTTP attachments are enabled on ctx.
 func AttachHTTPExchange(ctx context.Context, p HTTPExchangeParams) {

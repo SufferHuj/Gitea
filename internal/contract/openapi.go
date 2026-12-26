@@ -25,35 +25,6 @@ type OpenAPISpec struct {
 	router routers.Router
 }
 
-// FetchOpenAPI downloads `/swagger.v1.json` from baseURL and converts it to an OpenAPI 3 router.
-func FetchOpenAPI(ctx context.Context, httpClient *http.Client, baseURL string) (*OpenAPISpec, error) {
-	if httpClient == nil {
-		httpClient = http.DefaultClient
-	}
-	endpoint := strings.TrimRight(baseURL, "/") + "/swagger.v1.json"
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, http.NoBody)
-	if err != nil {
-		return nil, fmt.Errorf("build swagger request: %w", err)
-	}
-
-	resp, err := httpClient.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("fetch swagger spec: %w", err)
-	}
-	defer func() {
-		_ = resp.Body.Close()
-	}()
-
-	raw, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return nil, fmt.Errorf("read swagger body: %w", err)
-	}
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("unexpected status %d from %s", resp.StatusCode, endpoint)
-	}
-	return LoadOpenAPIFromSwagger2(raw)
-}
-
 // LoadOpenAPIFromSwagger2 converts raw Swagger 2.0 JSON bytes into a routable OpenAPI 3.0 spec.
 // Because Swagger 2.0 has no `nullable` keyword while Go servers serialize nil pointers/slices as JSON `null`,
 // non-required object properties are marked nullable during conversion while keeping strict type, enum,

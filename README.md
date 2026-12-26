@@ -8,6 +8,8 @@
 
 Production-grade, idiomatic **Go** QA/SDET automation framework targeting a self-contained **Gitea + PostgreSQL 16** Docker stand. Designed around **backend-first verification**: dual-layer REST contract enforcement (DTO tags + live converted OpenAPI 3), fine-grained RBAC/PAT scope & OWASP BOLA boundaries, triple-enforced read-only PostgreSQL state inspection, asynchronous `HMAC-SHA256` webhook verification over Go channels, barrier-synchronized concurrency/TOCTOU race testing under `go test -race`, and zero-leak Allure HTML reporting deployed to GitHub Pages.
 
+> **Verified Live CI Metrics (`ubuntu-latest`, `CGO_ENABLED=1 -race`):** `115` automated leaf tests (`63` unit + `52` E2E), `~51s` full Docker SUT + E2E + Concurrency runtime, `0` linter/vulnerability issues, `0` credential leaks across Allure artifacts, `0` leftover rows in PostgreSQL — live report published at **[sufferhuj.github.io/Gitea](https://sufferhuj.github.io/Gitea/)**.
+
 ---
 
 ## Architecture Overview
@@ -117,10 +119,10 @@ This framework uncovered **5 real server-side defects** in `gitea/gitea:28.5.0-r
 
 | Layer | Package | Focus & Invariants Verified |
 |---|---|---|
-| **Unit** | `internal/...`, `cmd/cisummary` | Config/DSN escaping, RoundTripper retry/auth/cap rules, OpenAPI nullable & wildcard routing, lexical SQL guard, HMAC-SHA256 lowercase verification, webhook buffer overflow & Allure redaction, `go test -json` aggregation |
+| **Unit** | `internal/...`, `cmd/...` | Config/DSN escaping, RoundTripper retry/auth/16 MiB body cap, OpenAPI nullable & wildcard routing, lexical SQL guard, HMAC-SHA256 lowercase verification, webhook overflow & Allure redaction, `cmd/sut` health/auth probes, `cmd/cisummary` JSONL aggregation |
 | **Smoke** | `tests/smoke` | `/api/healthz`, `/api/v1/version`, Basic Auth admin readiness, `/swagger.v1.json` → OpenAPI 3 conversion, dual-layer PostgreSQL `gitea_ro` write rejection (`SQLSTATE 25006` & `42501`) |
-| **API & Security** | `tests/api` | Anonymous/invalid auth (`401`), fine-grained PAT scope boundaries (`read:issue` vs `write:repository`), Collaborator & Org Team RBAC (`read`/`write`), OWASP API1:2023 BOLA anti-enumeration (`404` on private repos/hooks), CRUD + negative `400`/`404`/`409`/`422`, 8 live OpenAPI route groups |
-| **E2E Workflow + DB** | `tests/workflow` | Two-user lifecycle (`Org -> Team -> Repo -> Issue #1 -> Branch -> Base64 Commit "Fixes #1" -> PR -> Self-Approve Blocked -> Reviewer Approve -> Merge + Branch Cleanup -> Auto-Closed Issue #1`) cross-checked in PostgreSQL + PAT/password salted hash audit (`public.access_token`, `public."user"`) |
+| **API & Security** | `tests/api` | Anonymous/invalid auth (`401`), fine-grained PAT scope boundaries (`read:issue` vs `write:repository`), Collaborator & Org Team RBAC (`read`/`write`), OWASP API1:2023 BOLA anti-enumeration (`404` on private repos/hooks), CRUD + negative `400`/`404`/`409`/`422`, 8 live OpenAPI route groups (incl. hook delete `204`) |
+| **E2E Workflow + DB** | `tests/workflow` | Two-user lifecycle (`Org -> Team -> Repo -> Issue #1 -> Branch -> Base64 Create & Optimistic SHA Update (+ stale-SHA rejection) -> PR -> Self-Approve Blocked -> Reviewer Approve -> Merge + Branch Cleanup -> Auto-Closed Issue #1`) + PAT/password salted hash & instant revocation (`401` + DB row removal) audit |
 | **Async Webhooks** | `tests/webhooks` | Real Docker-to-host delivery on `0.0.0.0:0` for `issues`, `push`, `pull_request`, and `POST /hooks/{id}/tests`; constant-time `HMAC-SHA256`; zero-sleep Sentinel filtering; `500` failure audit across `public.hook_task` and `public.webhook.last_status` |
 | **Concurrency** | `tests/concurrency` | `errgroup` + `readyWg` barrier with `WithNoRetry()`: duplicate repo/branch creation races, 15-way issue burst (`issue_index 1..15` with zero gaps), 8-way webhook fan-out (`0` cross-talk), concurrent issue close counter integrity (`num_closed_issues == 1`), concurrent delete teardown |
 
@@ -149,7 +151,7 @@ go run golang.org/x/vuln/cmd/govulncheck@latest ./...
 # 3. Run unit + E2E + concurrency suites with race detector & unified Allure output
 export ALLURE_RESULTS_DIR="$(pwd)/allure-results"
 mkdir -p "${ALLURE_RESULTS_DIR}" test-logs
-CGO_ENABLED=1 go test -race -count=1 ./cmd/cisummary/... ./internal/...
+CGO_ENABLED=1 go test -race -count=1 ./cmd/... ./internal/...
 CGO_ENABLED=1 go test -race -count=1 -json ./tests/smoke/... ./tests/api/... ./tests/workflow/... ./tests/webhooks/... | tee test-logs/e2e-core.jsonl
 CGO_ENABLED=1 go test -race -count=1 -json ./tests/concurrency/... | tee test-logs/e2e-concurrency.jsonl
 
@@ -175,7 +177,7 @@ $env:CGO_ENABLED = "1"
 $env:ALLURE_RESULTS_DIR = "$PWD\allure-results"
 New-Item -ItemType Directory -Force -Path $env:ALLURE_RESULTS_DIR, "$PWD\test-logs" | Out-Null
 
-go test -race -p 2 -count=1 -json ./cmd/cisummary/... ./internal/... ./tests/smoke/... ./tests/api/... ./tests/workflow/... ./tests/webhooks/... | Out-File -FilePath "$PWD\test-logs\e2e-core.jsonl" -Encoding utf8
+go test -race -p 2 -count=1 -json ./cmd/... ./internal/... ./tests/smoke/... ./tests/api/... ./tests/workflow/... ./tests/webhooks/... | Out-File -FilePath "$PWD\test-logs\e2e-core.jsonl" -Encoding utf8
 go test -race -count=1 -json ./tests/concurrency/... | Out-File -FilePath "$PWD\test-logs\e2e-concurrency.jsonl" -Encoding utf8
 
 go run ./cmd/cisummary -results-dir $env:ALLURE_RESULTS_DIR "$PWD\test-logs\e2e-core.jsonl" "$PWD\test-logs\e2e-concurrency.jsonl"

@@ -1,7 +1,6 @@
 package smoke_test
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"io"
@@ -10,11 +9,6 @@ import (
 	"time"
 
 	allure "github.com/allure-framework/allure-go/commons/gotest"
-	"github.com/getkin/kin-openapi/openapi2"
-	"github.com/getkin/kin-openapi/openapi2conv"
-	"github.com/getkin/kin-openapi/openapi3"
-	"github.com/getkin/kin-openapi/openapi3filter"
-	"github.com/getkin/kin-openapi/routers/gorillamux"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -23,6 +17,7 @@ import (
 
 	"github.com/SufferHuj/Gitea/internal/allurex"
 	"github.com/SufferHuj/Gitea/internal/config"
+	"github.com/SufferHuj/Gitea/internal/contract"
 )
 
 func TestSmoke_GiteaHealthz(t *testing.T) {
@@ -135,7 +130,7 @@ func TestSmoke_LiveSwaggerOpenAPIConversion(t *testing.T) {
 
 		httpClient := &http.Client{Timeout: cfg.GiteaHTTPTimeout}
 
-		var docV3 *openapi3.T
+		var spec *contract.OpenAPISpec
 		allurex.Step(ctx, "Fetch /swagger.v1.json and convert Swagger 2.0 -> OpenAPI 3.0", func(stepCtx context.Context) {
 			req, reqErr := http.NewRequestWithContext(stepCtx, http.MethodGet, cfg.GiteaBaseURL+"/swagger.v1.json", http.NoBody)
 			require.NoError(t, reqErr)
@@ -143,41 +138,19 @@ func TestSmoke_LiveSwaggerOpenAPIConversion(t *testing.T) {
 			status, _, specBytes := doRequest(t, httpClient, req)
 			require.Equal(t, http.StatusOK, status)
 
-			var docV2 openapi2.T
-			require.NoError(t, json.Unmarshal(specBytes, &docV2))
-			assert.Equal(t, "/api/v1", docV2.BasePath)
-
-			converted, convErr := openapi2conv.ToV3(&docV2)
-			require.NoError(t, convErr)
-			require.Greater(t, converted.Paths.Len(), 100)
-
-			converted.Servers = openapi3.Servers{{URL: "/api/v1"}}
-			docV3 = converted
+			loaded, loadErr := contract.LoadOpenAPIFromSwagger2(specBytes)
+			require.NoError(t, loadErr)
+			require.Greater(t, loaded.PathCount(), 100)
+			spec = loaded
 		})
 
 		allurex.Step(ctx, "Validate live GET /api/v1/version against OpenAPI router", func(stepCtx context.Context) {
-			router, routerErr := gorillamux.NewRouter(docV3)
-			require.NoError(t, routerErr)
-
 			req, reqErr := http.NewRequestWithContext(stepCtx, http.MethodGet, cfg.GiteaBaseURL+"/api/v1/version", http.NoBody)
 			require.NoError(t, reqErr)
 
 			status, respHeaders, body := doRequest(t, httpClient, req)
-
-			route, pathParams, findErr := router.FindRoute(req)
-			require.NoError(t, findErr)
-
-			input := &openapi3filter.ResponseValidationInput{
-				RequestValidationInput: &openapi3filter.RequestValidationInput{
-					Request:    req,
-					PathParams: pathParams,
-					Route:      route,
-				},
-				Status: status,
-				Header: respHeaders,
-				Body:   io.NopCloser(bytes.NewReader(body)),
-			}
-			require.NoError(t, openapi3filter.ValidateResponse(stepCtx, input))
+			require.Equal(t, http.StatusOK, status)
+			require.NoError(t, spec.ValidateResponse(stepCtx, req, status, respHeaders, body))
 		})
 	},
 		allure.WithEpic("SUT Infrastructure"),
@@ -267,7 +240,7 @@ func doRequest(t *testing.T, client *http.Client, req *http.Request) (int, http.
 	defer func() {
 		_ = resp.Body.Close()
 	}()
-	body, err := io.ReadAll(resp.Body)
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
 	require.NoError(t, err)
 	return resp.StatusCode, resp.Header.Clone(), body
 }

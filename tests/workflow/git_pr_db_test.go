@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strconv"
 	"testing"
 	"time"
 
@@ -68,30 +69,62 @@ func TestWorkflow_GitPullRequestReviewMergeAutoCloseAndPostgresIntegrity(t *test
 
 		featureBranch := testdata.UniqueBranchName("fix-issue")
 		const committedFilePath = "internal/service/handler.go"
-		expectedSource := []byte("package service\n\nfunc Health() string {\n\treturn \"ok\"\n}\n")
+		initialSource := []byte("package service\n\nfunc Health() string {\n\treturn \"ok\"\n}\n")
+		expectedSource := []byte("package service\n\nfunc Health() string {\n\treturn \"ok-v2\"\n}\n")
 
 		var featureCommitSHA string
-		allurex.Step(ctx, "Create feature branch, commit file with 'Fixes #1', and verify branch row in PostgreSQL", func(stepCtx context.Context) {
+		allurex.Step(ctx, "Create feature branch, commit and optimistically update file (with stale-SHA guard), and verify branch in PostgreSQL", func(stepCtx context.Context) {
 			_, _, err := author.Client.CreateBranch(stepCtx, org.Name, orgRepo.Name, client.CreateBranchRequest{
 				NewBranchName: featureBranch,
 				OldRefName:    "main",
 			})
 			require.NoError(t, err)
 
-			commitMsg := fmt.Sprintf("feat(service): add health handler\n\nFixes #%d", bugIssue.Number)
 			fileResp, rawFile, err := author.Client.CreateFileFromBytes(
 				stepCtx,
 				org.Name,
 				orgRepo.Name,
 				committedFilePath,
 				featureBranch,
-				commitMsg,
-				expectedSource,
+				"feat(service): initial health handler",
+				initialSource,
 			)
 			require.NoError(t, err)
 			require.NoError(t, rawFile.ValidateOpenAPI(stepCtx, suite.OpenAPI))
 			assert.Equal(t, committedFilePath, fileResp.Content.Path)
-			featureCommitSHA = fileResp.Commit.SHA
+
+			// Optimistic concurrency update via PUT /contents with current blob SHA succeeds (200 OK).
+			commitMsg := fmt.Sprintf("feat(service): bump health handler to v2\n\nFixes #%d", bugIssue.Number)
+			updatedResp, rawUpdated, err := author.Client.UpdateFileFromBytes(
+				stepCtx,
+				org.Name,
+				orgRepo.Name,
+				committedFilePath,
+				featureBranch,
+				commitMsg,
+				fileResp.Content.SHA,
+				expectedSource,
+			)
+			require.NoError(t, err)
+			require.NoError(t, rawUpdated.ValidateOpenAPI(stepCtx, suite.OpenAPI))
+			assert.NotEqual(t, fileResp.Content.SHA, updatedResp.Content.SHA)
+			featureCommitSHA = updatedResp.Commit.SHA
+
+			// Reusing the now-stale initial blob SHA must be rejected deterministically (400/409/422).
+			_, _, staleErr := author.Client.Clone(client.WithNoRetry()).UpdateFileFromBytes(
+				stepCtx,
+				org.Name,
+				orgRepo.Name,
+				committedFilePath,
+				featureBranch,
+				"chore: stale sha update must fail",
+				fileResp.Content.SHA,
+				[]byte("stale write\n"),
+			)
+			require.Error(t, staleErr)
+			staleAPIErr, ok := client.AsAPIError(staleErr)
+			require.True(t, ok)
+			assert.Contains(t, []int{http.StatusBadRequest, http.StatusConflict, http.StatusUnprocessableEntity}, staleAPIErr.StatusCode)
 
 			// Gitea updates public.branch asynchronously via internal post-receive hook; poll briefly.
 			require.EventuallyWithT(t, func(collect *assert.CollectT) {
@@ -283,6 +316,29 @@ func TestWorkflow_PATAndPasswordCryptographicStorageInPostgres(t *testing.T) {
 			assert.Equal(t, expectedLastEight, dbTok.TokenLastEight)
 			assert.Contains(t, dbTok.Scope, "read:repository")
 			assert.Contains(t, dbTok.Scope, "write:issue")
+		})
+
+		allurex.Step(ctx, "Verify ListAccessTokens omits plaintext sha1, GetUser lookup succeeds, and PAT revocation takes immediate effect in API & PostgreSQL", func(stepCtx context.Context) {
+			fetchedUser, _, userErr := suite.AdminClient.GetUser(stepCtx, isolated.Username)
+			require.NoError(t, userErr)
+			assert.Equal(t, isolated.User.ID, fetchedUser.ID)
+
+			listedTokens, _, listErr := isolated.BasicClient.ListAccessTokens(stepCtx, isolated.Username)
+			require.NoError(t, listErr)
+			require.Len(t, listedTokens, 1)
+			assert.Equal(t, isolated.Token.ID, listedTokens[0].ID)
+			assert.Empty(t, listedTokens[0].SHA1, "GET /tokens must never return plaintext sha1 after initial creation")
+
+			_, delErr := isolated.BasicClient.DeleteAccessToken(stepCtx, isolated.Username, strconv.FormatInt(isolated.Token.ID, 10))
+			require.NoError(t, delErr)
+
+			_, _, revokedErr := isolated.Client.Clone(client.WithNoRetry()).GetCurrentUser(stepCtx)
+			require.Error(t, revokedErr)
+			assert.True(t, client.IsStatus(revokedErr, http.StatusUnauthorized), "revoked PAT must immediately return 401 Unauthorized")
+
+			_, dbErr := suite.DB.GetAccessTokenByID(stepCtx, isolated.Token.ID)
+			require.Error(t, dbErr)
+			assert.ErrorIs(t, dbErr, pgx.ErrNoRows, "revoked PAT row must be deleted from public.access_token")
 		})
 	},
 		allure.WithEpic("Security & Persistence Verification"),

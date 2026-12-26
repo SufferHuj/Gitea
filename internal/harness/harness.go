@@ -120,7 +120,6 @@ func New(ctx context.Context, opts ...Option) (*Harness, error) {
 		if err != nil {
 			return nil, fmt.Errorf("parse live openapi spec: %w", err)
 		}
-		anonClient = anonClient.Clone(client.WithOpenAPISpec(spec))
 	}
 
 	var dbStore *db.Store
@@ -149,7 +148,9 @@ func New(ctx context.Context, opts ...Option) (*Harness, error) {
 	})
 	if err != nil {
 		if whServer != nil {
-			_ = whServer.Close(ctx)
+			closeCtx, closeCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			_ = whServer.Close(closeCtx)
+			closeCancel()
 		}
 		if dbStore != nil {
 			dbStore.Close()

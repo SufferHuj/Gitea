@@ -67,13 +67,15 @@ func (r *RawResponse) ValidateOpenAPI(ctx context.Context, spec *contract.OpenAP
 	return spec.ValidateResponse(ctx, r.Request, r.StatusCode, r.Headers, r.Body)
 }
 
+const defaultMaxResponseBodyBytes int64 = 16 << 20 // 16 MiB defensive cap per HTTP response
+
 type clientOptions struct {
-	creds         authCredentials
-	retryCfg      RetryConfig
-	timeout       time.Duration
-	baseTransport http.RoundTripper
-	validator     *contract.Validator
-	openAPISpec   *contract.OpenAPISpec
+	creds            authCredentials
+	retryCfg         RetryConfig
+	timeout          time.Duration
+	maxResponseBytes int64
+	baseTransport    http.RoundTripper
+	validator        *contract.Validator
 }
 
 // Option configures a Client instance using the Functional Options pattern.
@@ -139,10 +141,12 @@ func WithBaseTransport(rt http.RoundTripper) Option {
 	}
 }
 
-// WithOpenAPISpec attaches an OpenAPI specification so callers can validate responses via Client.OpenAPI().
-func WithOpenAPISpec(spec *contract.OpenAPISpec) Option {
+// WithMaxResponseBytes overrides the defensive upper limit on response body bytes read per call (defaults to 16 MiB).
+func WithMaxResponseBytes(limit int64) Option {
 	return func(o *clientOptions) {
-		o.openAPISpec = spec
+		if limit > 0 {
+			o.maxResponseBytes = limit
+		}
 	}
 }
 
@@ -157,11 +161,12 @@ type Client struct {
 // authTransport -> allureTransport -> retryTransport -> baseTransport.
 func New(baseURL string, opts ...Option) *Client {
 	cfg := clientOptions{
-		creds:         authCredentials{kind: authNone},
-		retryCfg:      DefaultRetryConfig(),
-		timeout:       15 * time.Second,
-		baseTransport: http.DefaultTransport,
-		validator:     contract.DefaultValidator(),
+		creds:            authCredentials{kind: authNone},
+		retryCfg:         DefaultRetryConfig(),
+		timeout:          15 * time.Second,
+		maxResponseBytes: defaultMaxResponseBodyBytes,
+		baseTransport:    http.DefaultTransport,
+		validator:        contract.DefaultValidator(),
 	}
 	for _, opt := range opts {
 		if opt != nil {
@@ -180,7 +185,7 @@ func New(baseURL string, opts ...Option) *Client {
 	}
 }
 
-// Clone derives a new Client sharing the base URL, transport defaults, and OpenAPI spec,
+// Clone derives a new Client sharing the base URL and transport defaults,
 // with additional functional options overlaid (e.g., switching auth token or disabling retries).
 func (c *Client) Clone(opts ...Option) *Client {
 	copied := c.opts
@@ -197,16 +202,6 @@ func (c *Client) Clone(opts ...Option) *Client {
 			Transport: buildTransportChain(copied),
 		},
 	}
-}
-
-// BaseURL returns the normalized base URL of the Gitea instance.
-func (c *Client) BaseURL() string {
-	return c.baseURL
-}
-
-// OpenAPI returns the attached *contract.OpenAPISpec, if configured.
-func (c *Client) OpenAPI() *contract.OpenAPISpec {
-	return c.opts.openAPISpec
 }
 
 // DoRaw executes an HTTP request, guarantees draining/closing of resp.Body, and returns RawResponse.
@@ -255,7 +250,7 @@ func (c *Client) DoRaw(
 		_ = resp.Body.Close()
 	}()
 
-	respBytes, err := io.ReadAll(resp.Body)
+	respBytes, err := readBoundedBody(resp.Body, c.opts.maxResponseBytes)
 	if err != nil {
 		return nil, fmt.Errorf("read response body for %s %s: %w", method, relPath, err)
 	}
@@ -349,7 +344,8 @@ func buildTransportChain(cfg clientOptions) http.RoundTripper {
 		next: base,
 	}
 	allured := &allureTransport{
-		next: retried,
+		maxResponseBytes: cfg.maxResponseBytes,
+		next:             retried,
 	}
 	return &authTransport{
 		creds: cfg.creds,

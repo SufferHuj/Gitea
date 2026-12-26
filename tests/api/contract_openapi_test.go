@@ -120,7 +120,11 @@ func TestAPI_LiveOpenAPIContractCompliance(t *testing.T) {
 					return nil, getErr
 				}
 				_, listRaw, listErr := owner.Client.ListRepoHooks(ctx, owner.Username, repo.Name)
-				return []*client.RawResponse{createRaw, getRaw, listRaw}, listErr
+				if listErr != nil {
+					return nil, listErr
+				}
+				delRaw, delErr := owner.Client.DeleteRepoHook(ctx, owner.Username, repo.Name, hk.ID)
+				return []*client.RawResponse{createRaw, getRaw, listRaw, delRaw}, delErr
 			},
 		},
 	}

@@ -87,7 +87,8 @@ func (t *authTransport) RoundTrip(origReq *http.Request) (*http.Response, error)
 // allureTransport captures a sanitized snapshot of each logical HTTP call (including transport errors)
 // and attaches it to the active Allure step when Allure reporting is active on req.Context().
 type allureTransport struct {
-	next http.RoundTripper
+	maxResponseBytes int64
+	next             http.RoundTripper
 }
 
 func (t *allureTransport) RoundTrip(origReq *http.Request) (*http.Response, error) {
@@ -133,7 +134,7 @@ func (t *allureTransport) RoundTrip(origReq *http.Request) (*http.Response, erro
 
 	var respBytes []byte
 	if resp.Body != nil && resp.Body != http.NoBody {
-		raw, readErr := io.ReadAll(resp.Body)
+		raw, readErr := readBoundedBody(resp.Body, t.maxResponseBytes)
 		_ = resp.Body.Close()
 		if readErr != nil {
 			return nil, fmt.Errorf("read response body for allure snapshot: %w", readErr)
@@ -208,6 +209,23 @@ func (t *retryTransport) RoundTrip(origReq *http.Request) (*http.Response, error
 	}
 
 	return lastResp, lastErr
+}
+
+func readBoundedBody(r io.Reader, limit int64) ([]byte, error) {
+	if r == nil {
+		return nil, nil
+	}
+	if limit <= 0 {
+		limit = defaultMaxResponseBodyBytes
+	}
+	data, err := io.ReadAll(io.LimitReader(r, limit+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > limit {
+		return nil, fmt.Errorf("response body exceeded %d byte safety limit", limit)
+	}
+	return data, nil
 }
 
 func capSnapshotBytes(raw []byte) []byte {

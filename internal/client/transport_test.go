@@ -310,3 +310,29 @@ func TestClient_DoJSON_RejectsEmptyBodyEvenForSliceTarget(t *testing.T) {
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "empty response body where JSON was expected")
 }
+
+func TestClient_RejectsOversizedResponseBody(t *testing.T) {
+	t.Parallel()
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(bytes.Repeat([]byte("a"), 256))
+	}))
+	t.Cleanup(srv.Close)
+
+	c := client.New(srv.URL, client.WithNoRetry(), client.WithMaxResponseBytes(64))
+
+	// Direct DoRaw path enforces defensive response size cap.
+	_, err := c.DoRaw(t.Context(), http.MethodGet, "/api/v1/huge", nil, nil)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "exceeded 64 byte safety limit")
+
+	// Allure-instrumented RoundTripper path enforces the same defensive cap.
+	memWriter := writer.NewInMemoryWriter()
+	allure.Wrap(t, func(a *allure.Context) {
+		ctx := allurex.NewContext(t, a)
+		_, allureErr := c.DoRaw(ctx, http.MethodGet, "/api/v1/huge", nil, nil)
+		require.Error(t, allureErr)
+		assert.Contains(t, allureErr.Error(), "exceeded 64 byte safety limit")
+	}, allure.WithWriter(memWriter))
+}
