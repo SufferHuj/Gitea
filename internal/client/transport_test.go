@@ -270,7 +270,7 @@ func TestClient_AuthImmutabilityAndAllureRedaction(t *testing.T) {
 		t.Parallel()
 
 		failRT := roundTripFunc(func(_ *http.Request) (*http.Response, error) {
-			return nil, errors.New("dial tcp 127.0.0.1:1: connectex: connection refused")
+			return nil, errors.New("connection refused: password=untrusted-text")
 		})
 
 		memWriter := writer.NewInMemoryWriter()
@@ -292,7 +292,8 @@ func TestClient_AuthImmutabilityAndAllureRedaction(t *testing.T) {
 		for _, raw := range snap.Attachments {
 			text := string(raw)
 			assert.NotContains(t, text, "secret-token-on-error")
-			assert.Contains(t, text, "connection refused")
+			assert.Contains(t, text, `"status_code": 0`)
+			assert.NotContains(t, text, "untrusted-text")
 		}
 	})
 }
@@ -340,16 +341,16 @@ func TestClient_RejectsOversizedResponseBody(t *testing.T) {
 func TestClient_APIErrorFormatting_Clone_BasicAuth_Timeout_AndAnonymous(t *testing.T) {
 	t.Parallel()
 
-	// Verify all three branches of APIError.Error().
-	assert.Equal(t, "gitea api POST /api/v1/repos returned 409: repo already exists", (&client.APIError{
+	// Do not echo server messages, raw response bodies or query parameters.
+	assert.Equal(t, "gitea api POST /api/v1/repos returned 409", (&client.APIError{
 		Method:     http.MethodPost,
 		Path:       "/api/v1/repos",
 		StatusCode: http.StatusConflict,
 		Message:    "repo already exists",
 	}).Error())
-	assert.Equal(t, "gitea api GET /api/v1/x returned 502: bad gateway raw", (&client.APIError{
+	assert.Equal(t, "gitea api GET /api/v1/x returned 502", (&client.APIError{
 		Method:     http.MethodGet,
-		Path:       "/api/v1/x",
+		Path:       "/api/v1/x?token=private-value",
 		StatusCode: http.StatusBadGateway,
 		RawBody:    []byte("  bad gateway raw  "),
 	}).Error())
@@ -376,4 +377,25 @@ func TestClient_APIErrorFormatting_Clone_BasicAuth_Timeout_AndAnonymous(t *testi
 	_, err = anon.DoEmpty(t.Context(), http.MethodGet, "/api/v1/version", nil, nil, http.StatusOK)
 	require.NoError(t, err)
 	assert.Empty(t, seenAuth)
+}
+
+func TestClientReturnsFirstRedirect(t *testing.T) {
+	t.Parallel()
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		if r.URL.Path == "/start" {
+			http.Redirect(w, r, "/next", http.StatusTemporaryRedirect)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	base := client.New(srv.URL, client.WithToken("example"))
+	for _, c := range []*client.Client{base, base.Clone(client.WithBasicAuth("user", "example"))} {
+		raw, err := c.DoRaw(t.Context(), http.MethodPost, "/start", nil, "example")
+		require.NoError(t, err)
+		assert.Equal(t, http.StatusTemporaryRedirect, raw.StatusCode)
+		assert.Nil(t, raw.Request.GetBody)
+		assert.Zero(t, raw.Request.ContentLength)
+	}
+	assert.Equal(t, int32(2), calls.Load())
 }

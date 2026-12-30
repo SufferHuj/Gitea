@@ -49,7 +49,7 @@ func TestRedactText_AndRedactURL_MasksBasicBearerTokenAndUserInfo(t *testing.T) 
 
 	assert.Equal(
 		t,
-		"http://gitea_admin:[REDACTED]@127.0.0.1:3000/api/v1/user",
+		"http://gitea_admin:xxxxx@127.0.0.1:3000/api/v1/user",
 		allurex.RedactURL("http://gitea_admin:GiteaAdminPass!2026@127.0.0.1:3000/api/v1/user"),
 	)
 }
@@ -161,7 +161,8 @@ func TestAttachWebhookDelivery_RedactsSecretsAndTruncatesOversizedBody(t *testin
 	t.Parallel()
 
 	memWriter := writer.NewInMemoryWriter()
-	oversized := bytes.Repeat([]byte("a"), (256<<10)+128)
+	oversized := append([]byte(`{"secret":"top-secret-hmac","pad":"`), bytes.Repeat([]byte("a"), 256<<10)...)
+	oversized = append(oversized, `"}`...)
 
 	allure.Wrap(t, func(a *allure.Context) {
 		ctx := allurex.NewContext(t, a)
@@ -174,7 +175,7 @@ func TestAttachWebhookDelivery_RedactsSecretsAndTruncatesOversizedBody(t *testin
 			Body:           []byte(`{"action":"opened"}`),
 		})
 
-		// Oversized non-JSON body must be truncated and preserve the marker.
+		// Omit the entire oversized JSON body, including secrets near the start.
 		allurex.AttachWebhookDelivery(ctx, allurex.WebhookDeliveryParams{
 			SubscriptionID: "sub-big",
 			Event:          "push",
@@ -224,4 +225,14 @@ func TestAttachWebhookDelivery_RedactsSecretsAndTruncatesOversizedBody(t *testin
 	}
 	assert.True(t, sawBig)
 	assert.True(t, sawJSON)
+}
+
+func TestRedactionOmitsUntrustedValues(t *testing.T) {
+	t.Parallel()
+	for _, body := range []string{`{"password":"private-value"`, `{"id":1} private-value`, `password=private-value`, `{"token_last_eight":"private-value"}`} {
+		assert.NotContains(t, string(allurex.RedactJSON([]byte(body))), "private-value")
+	}
+	assert.Equal(t, "https://example.test/path", allurex.RedactURL("https://example.test/path?token=private-value#more"))
+	headers := allurex.RedactHeaders(http.Header{"Location": {"https://example.test/?token=private-value"}})
+	assert.Equal(t, []string{allurex.RedactedPlaceholder}, headers["Location"])
 }

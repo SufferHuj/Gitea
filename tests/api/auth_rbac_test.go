@@ -12,7 +12,7 @@ import (
 
 	"github.com/SufferHuj/Gitea/internal/allurex"
 	"github.com/SufferHuj/Gitea/internal/client"
-	"github.com/SufferHuj/Gitea/internal/testdata"
+	"github.com/SufferHuj/Gitea/internal/factory"
 )
 
 func TestAPI_AuthenticationBoundaries(t *testing.T) {
@@ -68,7 +68,7 @@ func TestAPI_AuthenticationBoundaries(t *testing.T) {
 			},
 			method:         http.MethodPost,
 			path:           fmt.Sprintf("/api/v1/users/%s/tokens", user.Username),
-			body:           client.CreateTokenRequest{Name: testdata.UniqueSlug("escalation"), Scopes: []string{"all"}},
+			body:           client.CreateTokenRequest{Name: factory.UniqueSlug("escalation"), Scopes: []string{"all"}},
 			expectedStatus: []int{http.StatusUnauthorized, http.StatusForbidden},
 		},
 	}
@@ -108,7 +108,7 @@ func TestAPI_FineGrainedPATScopes(t *testing.T) {
 		t.Helper()
 		setupCtx := allurex.WithoutHTTPAttachments(t.Context())
 		tok, _, err := owner.BasicClient.CreateAccessToken(setupCtx, owner.Username, client.CreateTokenRequest{
-			Name:   testdata.UniqueSlug("scoped"),
+			Name:   factory.UniqueSlug("scoped"),
 			Scopes: scopes,
 		})
 		require.NoError(t, err)
@@ -142,7 +142,7 @@ func TestAPI_FineGrainedPATScopes(t *testing.T) {
 			expectSuccess:    false,
 			expectedStatuses: []int{http.StatusForbidden},
 			action: func(ctx context.Context, c *client.Client) (*client.RawResponse, error) {
-				_, raw, err := c.CreateUserRepo(ctx, testdata.NewRepoRequest("denied", true, false))
+				_, raw, err := c.CreateUserRepo(ctx, factory.NewRepoRequest("denied", true, false))
 				return raw, err
 			},
 		},
@@ -152,7 +152,7 @@ func TestAPI_FineGrainedPATScopes(t *testing.T) {
 			expectSuccess:    false,
 			expectedStatuses: []int{http.StatusForbidden},
 			action: func(ctx context.Context, c *client.Client) (*client.RawResponse, error) {
-				_, raw, err := c.CreateIssue(ctx, owner.Username, privRepo.Name, testdata.NewIssueRequest("denied"))
+				_, raw, err := c.CreateIssue(ctx, owner.Username, privRepo.Name, factory.NewIssueRequest("denied"))
 				return raw, err
 			},
 		},
@@ -162,7 +162,7 @@ func TestAPI_FineGrainedPATScopes(t *testing.T) {
 			expectSuccess:    true,
 			expectedStatuses: []int{http.StatusCreated},
 			action: func(ctx context.Context, c *client.Client) (*client.RawResponse, error) {
-				_, raw, err := c.CreateIssue(ctx, owner.Username, privRepo.Name, testdata.NewIssueRequest("allowed"))
+				_, raw, err := c.CreateIssue(ctx, owner.Username, privRepo.Name, factory.NewIssueRequest("allowed"))
 				return raw, err
 			},
 		},
@@ -269,7 +269,7 @@ func TestAPI_RBACCollaboratorAndOrgTeamMatrix(t *testing.T) {
 			expectedStatus: http.StatusForbidden,
 			operation: func(ctx context.Context, c *client.Client) (*client.RawResponse, error) {
 				_, raw, opErr := c.CreateBranch(ctx, owner.Username, privRepo.Name, client.CreateBranchRequest{
-					NewBranchName: testdata.UniqueBranchName("denied"),
+					NewBranchName: factory.UniqueBranchName("denied"),
 					OldRefName:    "main",
 				})
 				return raw, opErr
@@ -282,7 +282,7 @@ func TestAPI_RBACCollaboratorAndOrgTeamMatrix(t *testing.T) {
 			expectedStatus: http.StatusCreated,
 			operation: func(ctx context.Context, c *client.Client) (*client.RawResponse, error) {
 				_, raw, opErr := c.CreateBranch(ctx, owner.Username, privRepo.Name, client.CreateBranchRequest{
-					NewBranchName: testdata.UniqueBranchName("allowed"),
+					NewBranchName: factory.UniqueBranchName("allowed"),
 					OldRefName:    "main",
 				})
 				return raw, opErr
@@ -358,7 +358,7 @@ func TestAPI_RBACCollaboratorAndOrgTeamMatrix(t *testing.T) {
 
 			var orgRepo client.Repository
 			allurex.Step(ctx, "Owner creates private org repository; non-member gets 404", func(stepCtx context.Context) {
-				created, _, createErr := owner.Client.CreateOrgRepo(stepCtx, org.Name, testdata.NewRepoRequest("orgpriv", true, true))
+				created, _, createErr := owner.Client.CreateOrgRepo(stepCtx, org.Name, factory.NewRepoRequest("orgpriv", true, true))
 				require.NoError(t, createErr)
 				orgRepo = created
 
@@ -415,7 +415,7 @@ func TestAPI_BOLA_PrivateResourceAntiEnumeration(t *testing.T) {
 			secretHook  client.Hook
 		)
 		allurex.Step(ctx, "Victim creates private issue and webhook inside private repository", func(stepCtx context.Context) {
-			iss, _, issErr := victim.Client.CreateIssue(stepCtx, victim.Username, privRepo.Name, testdata.NewIssueRequest("bola"))
+			iss, _, issErr := victim.Client.CreateIssue(stepCtx, victim.Username, privRepo.Name, factory.NewIssueRequest("bola"))
 			require.NoError(t, issErr)
 			secretIssue = iss
 

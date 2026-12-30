@@ -17,7 +17,7 @@ import (
 	allure "github.com/allure-framework/allure-go/commons/gotest"
 )
 
-const maxWebhookSnapshotBytes = 256 << 10 // 256 KiB cap for inbound webhook payload snapshots
+const maxSnapshotBytes = 256 << 10 // 256 KiB per body
 
 // Standard layer and severity values used across test suites.
 const (
@@ -51,23 +51,27 @@ var (
 		"set-cookie":          {},
 		"x-api-key":           {},
 		"x-gitea-otp":         {},
+		"location":            {},
+		"referer":             {},
+		"link":                {},
 	}
 
 	sensitiveJSONKeys = map[string]struct{}{
-		"password":      {},
-		"passwd":        {},
-		"new_password":  {},
-		"old_password":  {},
-		"secret":        {},
-		"token":         {},
-		"access_token":  {},
-		"refresh_token": {},
-		"sha1":          {},
-		"authorization": {},
-		"client_secret": {},
-		"private_key":   {},
-		"token_hash":    {},
-		"token_salt":    {},
+		"password":         {},
+		"passwd":           {},
+		"new_password":     {},
+		"old_password":     {},
+		"secret":           {},
+		"token":            {},
+		"access_token":     {},
+		"refresh_token":    {},
+		"sha1":             {},
+		"authorization":    {},
+		"client_secret":    {},
+		"private_key":      {},
+		"token_last_eight": {},
+		"token_hash":       {},
+		"token_salt":       {},
 	}
 
 	authTextPattern = regexp.MustCompile(`(?i)(authorization\s*:\s*\S+\s+)\S+|(\b(?:bearer|token|basic)\s+)[A-Za-z0-9._\-+/=]{8,}`)
@@ -249,8 +253,7 @@ func AttachHTTPExchange(ctx context.Context, p HTTPExchangeParams) {
 	sc.raw.Attachment(name, encoded, "application/json")
 }
 
-// AttachWebhookDelivery sanitizes headers and payload (both JSON and non-JSON, capped at 256 KiB)
-// of an inbound webhook delivery in a single pass and attaches a JSON snapshot to Allure.
+// AttachWebhookDelivery records headers and sanitized JSON. Non-JSON and oversized bodies are omitted.
 func AttachWebhookDelivery(ctx context.Context, p WebhookDeliveryParams) {
 	if !HTTPAttachmentsEnabled(ctx) {
 		return
@@ -258,11 +261,6 @@ func AttachWebhookDelivery(ctx context.Context, p WebhookDeliveryParams) {
 	sc := FromContext(ctx)
 	if sc == nil || sc.raw == nil {
 		return
-	}
-
-	cappedBody := p.Body
-	if len(cappedBody) > maxWebhookSnapshotBytes {
-		cappedBody = append(cappedBody[:maxWebhookSnapshotBytes:maxWebhookSnapshotBytes], []byte(" ...[truncated]")...)
 	}
 
 	snap := WebhookDeliverySnapshot{
@@ -273,7 +271,7 @@ func AttachWebhookDelivery(ctx context.Context, p WebhookDeliveryParams) {
 		ResponseStatus: p.ResponseStatus,
 		ReceivedAt:     p.ReceivedAt,
 		Headers:        RedactHeaders(p.Headers),
-		Payload:        redactBodyValue(cappedBody),
+		Payload:        redactBodyValue(p.Body),
 	}
 
 	encoded, err := json.MarshalIndent(snap, "", "  ")
@@ -287,23 +285,19 @@ func AttachWebhookDelivery(ctx context.Context, p WebhookDeliveryParams) {
 	sc.raw.Attachment(name, encoded, "application/json")
 }
 
-// RedactURL masks userinfo passwords embedded in URLs (`http://user:pass@host` -> `http://user:[REDACTED]@host`).
+// RedactURL strips query strings, fragments and credentials from report URLs.
 func RedactURL(rawURL string) string {
 	u, err := url.Parse(rawURL)
-	if err != nil || u.User == nil {
-		return RedactText(rawURL)
+	if err != nil || u.Opaque != "" {
+		return RedactedPlaceholder
 	}
-	if _, hasPass := u.User.Password(); !hasPass {
-		return rawURL
+	u.RawQuery, u.Fragment, u.ForceQuery = "", "", false
+	if u.User != nil {
+		if _, hasPassword := u.User.Password(); !hasPassword {
+			u.User = nil
+		}
 	}
-	username := u.User.Username()
-	u.User = nil
-	s := u.String()
-	prefix := u.Scheme + "://"
-	if rest, ok := strings.CutPrefix(s, prefix); ok {
-		return prefix + username + ":" + RedactedPlaceholder + "@" + rest
-	}
-	return RedactText(rawURL)
+	return u.Redacted()
 }
 
 // RedactHeaders returns a deep copy of h with sensitive authentication/cookie headers masked.
@@ -326,25 +320,11 @@ func RedactHeaders(h http.Header) map[string][]string {
 
 // RedactJSON parses raw JSON (preserving exact integer precision via json.Number),
 // recursively masks sensitive keys and embedded credential strings, and returns indented JSON bytes.
-// If raw is not valid JSON, it falls back to text token redaction.
+// Malformed or oversized bodies are omitted instead of exposing an unparsed prefix.
 func RedactJSON(raw []byte) []byte {
-	trimmed := bytes.TrimSpace(raw)
-	if len(trimmed) == 0 {
-		return nil
-	}
-
-	dec := json.NewDecoder(bytes.NewReader(trimmed))
-	dec.UseNumber()
-
-	var parsed any
-	if err := dec.Decode(&parsed); err != nil {
-		return []byte(RedactText(string(trimmed)))
-	}
-
-	redacted := redactValue(parsed)
-	out, err := json.MarshalIndent(redacted, "", "  ")
+	out, err := json.MarshalIndent(redactBodyValue(raw), "", "  ")
 	if err != nil {
-		return []byte(RedactText(string(trimmed)))
+		return nil
 	}
 	return out
 }
@@ -362,6 +342,9 @@ func RedactText(s string) string {
 }
 
 func redactBodyValue(raw []byte) any {
+	if len(raw) > maxSnapshotBytes {
+		return "...[truncated]"
+	}
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) == 0 {
 		return nil
@@ -370,8 +353,8 @@ func redactBodyValue(raw []byte) any {
 	dec.UseNumber()
 
 	var parsed any
-	if err := dec.Decode(&parsed); err != nil {
-		return RedactText(string(trimmed))
+	if err := dec.Decode(&parsed); err != nil || len(bytes.TrimSpace(trimmed[dec.InputOffset():])) != 0 {
+		return RedactedPlaceholder
 	}
 	return redactValue(parsed)
 }

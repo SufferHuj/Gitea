@@ -50,11 +50,10 @@ jobs:
 
       - name: Run unit test suites under Go race detector
         run: |
-          set -uo pipefail
+          set -euo pipefail
           mkdir -p test-logs
-          CGO_ENABLED=1 go test -race -count=1 -json ./cmd/... ./internal/... | tee test-logs/unit.jsonl
-          UNIT_EXIT=${PIPESTATUS[0]}
-          set -e
+          UNIT_EXIT=0
+          CGO_ENABLED=1 go test -race -count=1 -json ./cmd/... ./internal/... | tee test-logs/unit.jsonl || UNIT_EXIT=$?
           go run ./cmd/cisummary \
             -title "Unit & Static Quality Gate (-race)" \
             test-logs/unit.jsonl
@@ -90,22 +89,21 @@ jobs:
       - name: Run parallel E2E suites and isolated Concurrency/Race suite
         id: run-e2e
         run: |
-          set -uo pipefail
+          set -euo pipefail
           export ALLURE_RESULTS_DIR="${GITHUB_WORKSPACE}/allure-results"
           mkdir -p "${ALLURE_RESULTS_DIR}" "${GITHUB_WORKSPACE}/test-logs"
 
+          CORE_EXIT=0
+          CONC_EXIT=0
           go test -race -count=1 -json \
             ./tests/smoke/... \
             ./tests/api/... \
             ./tests/workflow/... \
-            ./tests/webhooks/... | tee "${GITHUB_WORKSPACE}/test-logs/e2e-core.jsonl"
-          CORE_EXIT=${PIPESTATUS[0]}
+            ./tests/webhooks/... | tee "${GITHUB_WORKSPACE}/test-logs/e2e-core.jsonl" || CORE_EXIT=$?
 
           go test -race -count=1 -json \
-            ./tests/concurrency/... | tee "${GITHUB_WORKSPACE}/test-logs/e2e-concurrency.jsonl"
-          CONC_EXIT=${PIPESTATUS[0]}
+            ./tests/concurrency/... | tee "${GITHUB_WORKSPACE}/test-logs/e2e-concurrency.jsonl" || CONC_EXIT=$?
 
-          set -e
           OWNER_LOWER=$(echo "${GITHUB_REPOSITORY_OWNER}" | tr '[:upper:]' '[:lower:]')
           REPO_NAME="${GITHUB_REPOSITORY#*/}"
           PAGES_URL="https://${OWNER_LOWER}.github.io/${REPO_NAME}/"
@@ -134,14 +132,18 @@ jobs:
             rm -rf "${ALLURE_DIR}"
             exit 1
           fi
-          if grep -RInE 'GiteaAdminPass!2026|QaGitea!|bola-webhook-secret|oas-hook-secret|wh-secret-|gitea_ro_secret|gitea_rw_secret' "${ALLURE_DIR}"; then
+          if grep -rlE 'GiteaAdminPass!2026|QaGitea!|bola-webhook-secret|oas-hook-secret|wh-secret-|gitea_ro_secret|gitea_rw_secret' "${ALLURE_DIR}"; then
             echo "::error::Plaintext secret leak detected inside allure-results! Purging artifacts."
             rm -rf "${ALLURE_DIR}"
+            exit 1
+          elif [ "$?" -ne 1 ]; then
+            echo "::error::Could not scan Allure results. Skipping upload."
             exit 1
           fi
           echo "Secret audit PASSED: 0 leaks across ${FILE_COUNT} artifacts."
 
       - name: Audit PostgreSQL for zero leftover test entities
+        if: always() && steps.run-e2e.outcome != 'skipped'
         run: |
           set -euo pipefail
           LEFTOVERS=$(docker exec qa-go-gitea-postgres-1 psql -U gitea_ro -d gitea -tAc "

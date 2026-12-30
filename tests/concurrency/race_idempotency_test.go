@@ -19,7 +19,7 @@ import (
 	"github.com/SufferHuj/Gitea/internal/allurex"
 	"github.com/SufferHuj/Gitea/internal/client"
 	"github.com/SufferHuj/Gitea/internal/db"
-	"github.com/SufferHuj/Gitea/internal/testdata"
+	"github.com/SufferHuj/Gitea/internal/factory"
 	"github.com/SufferHuj/Gitea/internal/webhook"
 )
 
@@ -55,7 +55,7 @@ func TestConcurrency_DuplicateRepositoryCreateRace_SingleWinnerAndPostRace409(t 
 		ctx := allurex.NewContext(t, a)
 		// Clients provisioned by suite inherit harness.WithNoRetry() configured in TestMain.
 		owner := suite.NewIsolatedUser(t, "rc-repo")
-		targetRepoName := testdata.UniqueRepoName("dup-repo")
+		targetRepoName := factory.UniqueRepoName("dup-repo")
 
 		t.Cleanup(func() {
 			cleanCtx, cancel := context.WithTimeout(allurex.WithoutHTTPAttachments(context.Background()), 10*time.Second)
@@ -154,7 +154,7 @@ func TestConcurrency_DuplicateBranchCreateRace_SingleWinnerAndPostRace409(t *tes
 		ctx := allurex.NewContext(t, a)
 		owner := suite.NewIsolatedUser(t, "rc-br")
 		repo := suite.NewIsolatedRepo(t, owner, "rc-br", true, true)
-		targetBranch := testdata.UniqueBranchName("dup-race")
+		targetBranch := factory.UniqueBranchName("dup-race")
 
 		const workers = 10
 		results := make([]raceAttemptResult, workers)
@@ -261,7 +261,7 @@ func TestConcurrency_ParallelIssueBurst_ContiguousIndexAllocationWithoutGaps(t *
 		outcomes := make([]issueOutcome, burstSize)
 		requests := make([]client.CreateIssueRequest, burstSize)
 		for i := range burstSize {
-			requests[i] = testdata.NewIssueRequest(fmt.Sprintf("b%02d", i))
+			requests[i] = factory.NewIssueRequest(fmt.Sprintf("b%02d", i))
 		}
 		var totalElapsedMs int64
 
@@ -367,14 +367,14 @@ func TestConcurrency_ParallelWebhookFanOut_IsolatedRoutingAndZeroCrossTalk(t *te
 		requests := make([]client.CreateIssueRequest, fanOut)
 		for i := range fanOut {
 			repo := suite.NewIsolatedRepo(t, owner, fmt.Sprintf("fo%d", i), true, true)
-			secret := fmt.Sprintf("wh-secret-%s-%d", testdata.UniqueSlug("fo"), i)
+			secret := fmt.Sprintf("wh-secret-%s-%d", factory.UniqueSlug("fo"), i)
 			sub := suite.SubscribeWebhook(t, secret)
 			slots[i] = fanOutSlot{
 				Repo:   repo,
 				Secret: secret,
 				Sub:    sub,
 			}
-			requests[i] = testdata.NewIssueRequest(fmt.Sprintf("fo%d", i))
+			requests[i] = factory.NewIssueRequest(fmt.Sprintf("fo%d", i))
 		}
 
 		allurex.Step(ctx, "Register 8 isolated repository webhooks with unique HMAC secrets and dedicated channels", func(stepCtx context.Context) {
@@ -518,7 +518,7 @@ func TestConcurrency_IdempotentIssueCloseRace_PreservesClosedCounterIntegrity(t 
 
 		var targetIssue client.Issue
 		allurex.Step(ctx, "Create open Issue #1 as target for concurrent close state transitions", func(stepCtx context.Context) {
-			created, _, err := owner.Client.CreateIssue(stepCtx, owner.Username, repo.Name, testdata.NewIssueRequest("close-race"))
+			created, _, err := owner.Client.CreateIssue(stepCtx, owner.Username, repo.Name, factory.NewIssueRequest("close-race"))
 			require.NoError(t, err)
 			targetIssue = created
 		})

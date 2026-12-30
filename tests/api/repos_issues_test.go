@@ -13,7 +13,7 @@ import (
 
 	"github.com/SufferHuj/Gitea/internal/allurex"
 	"github.com/SufferHuj/Gitea/internal/client"
-	"github.com/SufferHuj/Gitea/internal/testdata"
+	"github.com/SufferHuj/Gitea/internal/factory"
 )
 
 func TestAPI_RepositoryBranchIssueLabelLifecycle(t *testing.T) {
@@ -25,7 +25,7 @@ func TestAPI_RepositoryBranchIssueLabelLifecycle(t *testing.T) {
 
 		var repo client.Repository
 		allurex.Step(ctx, "Create auto-initialized repository and update its description", func(stepCtx context.Context) {
-			created, _, err := owner.Client.CreateUserRepo(stepCtx, testdata.NewRepoRequest("lifecycle", true, true))
+			created, _, err := owner.Client.CreateUserRepo(stepCtx, factory.NewRepoRequest("lifecycle", true, true))
 			require.NoError(t, err)
 			assert.False(t, created.Empty)
 			assert.Equal(t, "main", created.DefaultBranch)
@@ -43,7 +43,7 @@ func TestAPI_RepositoryBranchIssueLabelLifecycle(t *testing.T) {
 			mainBranch, _, err := owner.Client.GetBranch(stepCtx, owner.Username, repo.Name, "main")
 			require.NoError(t, err)
 
-			branchName := testdata.UniqueBranchName("api")
+			branchName := factory.UniqueBranchName("api")
 			featBranch, _, err := owner.Client.CreateBranch(stepCtx, owner.Username, repo.Name, client.CreateBranchRequest{
 				NewBranchName: branchName,
 				OldRefName:    "main",
@@ -59,15 +59,15 @@ func TestAPI_RepositoryBranchIssueLabelLifecycle(t *testing.T) {
 			issue     client.Issue
 		)
 		allurex.Step(ctx, "Create labels, open issue, attach labels, comment, and close issue", func(stepCtx context.Context) {
-			l1, _, err := owner.Client.CreateLabel(stepCtx, owner.Username, repo.Name, testdata.NewLabelRequest("bug"))
+			l1, _, err := owner.Client.CreateLabel(stepCtx, owner.Username, repo.Name, factory.NewLabelRequest("bug"))
 			require.NoError(t, err)
 			labelBug = l1
 
-			l2, _, err := owner.Client.CreateLabel(stepCtx, owner.Username, repo.Name, testdata.NewLabelRequest("p1"))
+			l2, _, err := owner.Client.CreateLabel(stepCtx, owner.Username, repo.Name, factory.NewLabelRequest("p1"))
 			require.NoError(t, err)
 			labelPrio = l2
 
-			createdIssue, _, err := owner.Client.CreateIssue(stepCtx, owner.Username, repo.Name, testdata.NewIssueRequest("bug"))
+			createdIssue, _, err := owner.Client.CreateIssue(stepCtx, owner.Username, repo.Name, factory.NewIssueRequest("bug"))
 			require.NoError(t, err)
 			assert.Equal(t, int64(1), createdIssue.Number)
 			assert.Equal(t, "open", createdIssue.State)
@@ -119,7 +119,7 @@ func TestAPI_NegativeValidationAndConflicts(t *testing.T) {
 	repo := suite.NewIsolatedRepo(t, owner, "neg", true, true)
 
 	setupCtx := allurex.WithoutHTTPAttachments(t.Context())
-	existingBranch := testdata.UniqueBranchName("existing")
+	existingBranch := factory.UniqueBranchName("existing")
 	_, _, err := owner.Client.CreateBranch(setupCtx, owner.Username, repo.Name, client.CreateBranchRequest{
 		NewBranchName: existingBranch,
 		OldRefName:    "main",
@@ -181,7 +181,7 @@ func TestAPI_NegativeValidationAndConflicts(t *testing.T) {
 			method: http.MethodPost,
 			path:   fmt.Sprintf("/api/v1/repos/%s/%s/labels", owner.Username, repo.Name),
 			body: client.CreateLabelRequest{
-				Name:  testdata.UniqueSlug("badcolor"),
+				Name:  factory.UniqueSlug("badcolor"),
 				Color: "not-a-hex-color",
 			},
 			expectedStatus: []int{http.StatusUnprocessableEntity},

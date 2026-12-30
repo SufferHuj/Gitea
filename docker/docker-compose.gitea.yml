@@ -11,7 +11,7 @@ services:
       POSTGRES_RO_USER: ${POSTGRES_RO_USER:-gitea_ro}
       POSTGRES_RO_PASS: ${POSTGRES_RO_PASS:-gitea_ro_secret}
     ports:
-      - "${POSTGRES_PORT:-5432}:5432"
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
       - ./postgres-init:/docker-entrypoint-initdb.d:ro
@@ -51,7 +51,7 @@ services:
       GITEA__webhook__DELIVER_TIMEOUT: "5"
       GITEA__api__ENABLE_SWAGGER: "true"
     ports:
-      - "${GITEA_PORT:-3000}:3000"
+      - "127.0.0.1:${GITEA_PORT:-3000}:3000"
     volumes:
       - gitea_data:/var/lib/gitea
       - gitea_config:/etc/gitea

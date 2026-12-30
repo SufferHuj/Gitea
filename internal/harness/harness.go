@@ -4,6 +4,7 @@ package harness
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -18,7 +19,7 @@ import (
 	"github.com/SufferHuj/Gitea/internal/config"
 	"github.com/SufferHuj/Gitea/internal/contract"
 	"github.com/SufferHuj/Gitea/internal/db"
-	"github.com/SufferHuj/Gitea/internal/testdata"
+	"github.com/SufferHuj/Gitea/internal/factory"
 	"github.com/SufferHuj/Gitea/internal/webhook"
 )
 
@@ -82,22 +83,40 @@ type Harness struct {
 	AdminBasicClient *client.Client
 	AnonClient       *client.Client
 
-	adminTokenID int64
+	adminToken string
 }
 
-// New bootstraps a suite Harness, minting a fresh ephemeral Admin PAT over Basic Auth
-// so tests never depend on static tokens stored in `.env`.
-func New(ctx context.Context, opts ...Option) (*Harness, error) {
+// Run owns setup and teardown for one package. A cleanup error fails the package
+// even if all test functions passed.
+func (h *Harness) Run(m *testing.M, opts ...Option) (code int) {
+	cfg, err := config.Load()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "load config: %v\n", err)
+		return 1
+	}
+	defer func() {
+		if err := h.close(); err != nil {
+			fmt.Fprintf(os.Stderr, "harness cleanup: %v\n", err)
+			code = 1
+		}
+	}()
+	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	err = h.setup(ctx, cfg, opts...)
+	cancel()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "harness setup: %v\n", err)
+		return 1
+	}
+	return m.Run()
+}
+
+func (h *Harness) setup(ctx context.Context, cfg config.Config, opts ...Option) error {
+	h.Config = cfg
 	var cfgOpts options
 	for _, opt := range opts {
 		if opt != nil {
 			opt(&cfgOpts)
 		}
-	}
-
-	cfg, err := config.Load()
-	if err != nil {
-		return nil, fmt.Errorf("load config: %w", err)
 	}
 
 	baseClientOpts := []client.Option{
@@ -107,100 +126,82 @@ func New(ctx context.Context, opts ...Option) (*Harness, error) {
 		baseClientOpts = append(baseClientOpts, client.WithNoRetry())
 	}
 
-	anonClient := client.New(cfg.GiteaBaseURL, baseClientOpts...)
+	h.AnonClient = client.New(cfg.GiteaBaseURL, baseClientOpts...)
 	quietCtx := allurex.WithoutHTTPAttachments(ctx)
 
-	var spec *contract.OpenAPISpec
+	var err error
 	if cfgOpts.loadOpenAPI {
 		// Fetch `/swagger.v1.json` through anonClient so transient 502/503 responses during
 		// cold container startup benefit from retryTransport.
-		swaggerRaw, swaggerErr := anonClient.DoEmpty(quietCtx, http.MethodGet, "/swagger.v1.json", nil, nil, http.StatusOK)
+		swaggerRaw, swaggerErr := h.AnonClient.DoEmpty(quietCtx, http.MethodGet, "/swagger.v1.json", nil, nil, http.StatusOK)
 		if swaggerErr != nil {
-			return nil, fmt.Errorf("fetch live swagger spec: %w", swaggerErr)
+			return fmt.Errorf("fetch live swagger spec: %w", swaggerErr)
 		}
-		spec, err = contract.LoadOpenAPIFromSwagger2(swaggerRaw.Body)
+		h.OpenAPI, err = contract.LoadOpenAPIFromSwagger2(swaggerRaw.Body)
 		if err != nil {
-			return nil, fmt.Errorf("parse live openapi spec: %w", err)
+			return fmt.Errorf("parse live openapi spec: %w", err)
 		}
 	}
 
-	var dbStore *db.Store
 	if cfgOpts.withDB {
-		dbStore, err = db.NewStore(ctx, cfg.PostgresReadOnlyDSN(), 4)
+		h.DB, err = db.NewStore(ctx, cfg.PostgresReadOnlyDSN(), 4)
 		if err != nil {
-			return nil, fmt.Errorf("init read-only postgres store: %w", err)
+			return fmt.Errorf("init read-only postgres store: %w", err)
 		}
 	}
 
-	var whServer *webhook.Server
 	if cfgOpts.withWebhooks {
-		whServer, err = webhook.NewServer(ctx, cfg.WebhookBindAddr, cfg.WebhookCallbackHost)
+		h.Webhooks, err = webhook.NewServer(ctx, cfg.WebhookBindAddr, cfg.WebhookCallbackHost)
 		if err != nil {
-			if dbStore != nil {
-				dbStore.Close()
-			}
-			return nil, fmt.Errorf("start in-process webhook server: %w", err)
+			return fmt.Errorf("start in-process webhook server: %w", err)
 		}
 	}
 
-	adminBasic := anonClient.Clone(client.WithBasicAuth(cfg.GiteaAdminUser, cfg.GiteaAdminPass))
-	ephemeralTok, _, err := adminBasic.CreateAccessToken(quietCtx, cfg.GiteaAdminUser, client.CreateTokenRequest{
-		Name:   testdata.UniqueSlug("ephemeral-admin"),
+	h.AdminBasicClient = h.AnonClient.Clone(client.WithBasicAuth(cfg.GiteaAdminUser, cfg.GiteaAdminPass))
+	name := factory.UniqueSlug("ephemeral-admin")
+	tok, raw, err := h.AdminBasicClient.CreateAccessToken(quietCtx, cfg.GiteaAdminUser, client.CreateTokenRequest{
+		Name:   name,
 		Scopes: []string{"all"},
 	})
-	if err != nil {
-		if whServer != nil {
-			closeCtx, closeCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-			_ = whServer.Close(closeCtx)
-			closeCancel()
-		}
-		if dbStore != nil {
-			dbStore.Close()
-		}
-		return nil, fmt.Errorf("mint ephemeral admin PAT: %w", err)
+	// A 201 confirms creation even if decoding or DTO validation then fails.
+	if created(raw) {
+		h.adminToken = name
 	}
-
-	adminClient := anonClient.Clone(client.WithToken(ephemeralTok.SHA1))
-
-	return &Harness{
-		Config:           cfg,
-		OpenAPI:          spec,
-		DB:               dbStore,
-		Webhooks:         whServer,
-		AdminClient:      adminClient,
-		AdminBasicClient: adminBasic,
-		AnonClient:       anonClient,
-		adminTokenID:     ephemeralTok.ID,
-	}, nil
+	if err != nil {
+		return fmt.Errorf("mint ephemeral admin PAT: %w", err)
+	}
+	h.adminToken = strconv.FormatInt(tok.ID, 10)
+	if tok.SHA1 == "" {
+		return errors.New("mint ephemeral admin PAT: missing token value")
+	}
+	h.AdminClient = h.AnonClient.Clone(client.WithToken(tok.SHA1))
+	return nil
 }
 
-// Close shuts down the webhook server, closes the read-only PostgreSQL pool, and revokes the ephemeral Admin PAT.
-func (h *Harness) Close() {
-	if h == nil {
-		return
-	}
-	ctx, cancel := context.WithTimeout(allurex.WithoutHTTPAttachments(context.Background()), 10*time.Second)
-	defer cancel()
+func created(raw *client.RawResponse) bool {
+	return raw != nil && raw.StatusCode == http.StatusCreated
+}
 
+func (h *Harness) close() error {
+	var cleanupErr error
 	if h.Webhooks != nil {
-		if whErr := h.Webhooks.Close(ctx); whErr != nil {
-			fmt.Fprintf(os.Stderr, "harness close warning: shutdown webhook receiver: %v\n", whErr)
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		if err := h.Webhooks.Close(ctx); err != nil {
+			cleanupErr = fmt.Errorf("shutdown webhook receiver: %w", err)
 		}
+		cancel()
 	}
 	if h.DB != nil {
 		h.DB.Close()
 	}
-	if h.adminTokenID == 0 || h.AdminBasicClient == nil {
-		return
+	if h.adminToken != "" {
+		ctx, cancel := context.WithTimeout(allurex.WithoutHTTPAttachments(context.Background()), 10*time.Second)
+		defer cancel()
+		if _, err := h.AdminBasicClient.DeleteAccessToken(ctx, h.Config.GiteaAdminUser, h.adminToken); err != nil && !client.IsStatus(err, http.StatusNotFound) {
+			return errors.Join(cleanupErr, fmt.Errorf("revoke ephemeral admin PAT: %w", err))
+		}
 	}
-
-	if _, delErr := h.AdminBasicClient.DeleteAccessToken(
-		ctx,
-		h.Config.GiteaAdminUser,
-		strconv.FormatInt(h.adminTokenID, 10),
-	); delErr != nil && !client.IsStatus(delErr, http.StatusNotFound) {
-		fmt.Fprintf(os.Stderr, "harness close warning: revoke ephemeral admin PAT %d: %v\n", h.adminTokenID, delErr)
-	}
+	return cleanupErr
 }
 
 // NewIsolatedUser creates a dedicated Gitea user and Personal Access Token with the requested scopes
@@ -213,24 +214,25 @@ func (h *Harness) NewIsolatedUser(t *testing.T, prefix string, scopes ...string)
 	}
 
 	setupCtx := allurex.WithoutHTTPAttachments(t.Context())
-	req, password := testdata.NewUserRequest(prefix)
+	req, password := factory.NewUserRequest(prefix)
 
-	createdUser, _, err := h.AdminClient.AdminCreateUser(setupCtx, req)
+	createdUser, raw, err := h.AdminClient.AdminCreateUser(setupCtx, req)
+	if created(raw) {
+		// IMPORTANT (Go 1.24+): t.Context() is already canceled when t.Cleanup callbacks run.
+		// Always derive cleanup contexts from context.Background() with an explicit timeout.
+		t.Cleanup(func() {
+			cleanCtx, cancel := context.WithTimeout(allurex.WithoutHTTPAttachments(context.Background()), 15*time.Second)
+			defer cancel()
+			if _, delErr := h.AdminClient.AdminDeleteUser(cleanCtx, req.Username, true); delErr != nil && !client.IsStatus(delErr, http.StatusNotFound) {
+				t.Errorf("harness cleanup: delete isolated user %q: %v", req.Username, delErr)
+			}
+		})
+	}
 	require.NoError(t, err, "provision isolated user %q", req.Username)
-
-	// IMPORTANT (Go 1.24+): t.Context() is already canceled when t.Cleanup callbacks run.
-	// Always derive cleanup contexts from context.Background() with an explicit timeout.
-	t.Cleanup(func() {
-		cleanCtx, cancel := context.WithTimeout(allurex.WithoutHTTPAttachments(context.Background()), 15*time.Second)
-		defer cancel()
-		if _, delErr := h.AdminClient.AdminDeleteUser(cleanCtx, createdUser.Login, true); delErr != nil && !client.IsStatus(delErr, http.StatusNotFound) {
-			t.Logf("harness cleanup warning: delete isolated user %q: %v", createdUser.Login, delErr)
-		}
-	})
 
 	basicClient := h.AnonClient.Clone(client.WithBasicAuth(createdUser.Login, password))
 	tok, _, err := basicClient.CreateAccessToken(setupCtx, createdUser.Login, client.CreateTokenRequest{
-		Name:   testdata.UniqueSlug("pat"),
+		Name:   factory.UniqueSlug("pat"),
 		Scopes: scopes,
 	})
 	require.NoError(t, err, "create PAT for isolated user %q", createdUser.Login)
@@ -249,7 +251,7 @@ func (h *Harness) NewIsolatedUser(t *testing.T, prefix string, scopes ...string)
 	}
 }
 
-// NewIsolatedRepo provisions a repository owned by owner and schedules best-effort cleanup.
+// NewIsolatedRepo provisions a repository owned by owner and schedules cleanup.
 func (h *Harness) NewIsolatedRepo(
 	t *testing.T,
 	owner IsolatedUser,
@@ -259,23 +261,24 @@ func (h *Harness) NewIsolatedRepo(
 	t.Helper()
 
 	setupCtx := allurex.WithoutHTTPAttachments(t.Context())
-	repoReq := testdata.NewRepoRequest(prefix, private, autoInit)
+	repoReq := factory.NewRepoRequest(prefix, private, autoInit)
 
-	repo, _, err := owner.Client.CreateUserRepo(setupCtx, repoReq)
+	repo, raw, err := owner.Client.CreateUserRepo(setupCtx, repoReq)
+	if created(raw) {
+		t.Cleanup(func() {
+			cleanCtx, cancel := context.WithTimeout(allurex.WithoutHTTPAttachments(context.Background()), 10*time.Second)
+			defer cancel()
+			if _, delErr := h.AdminClient.DeleteRepo(cleanCtx, owner.Username, repoReq.Name); delErr != nil && !client.IsStatus(delErr, http.StatusNotFound) {
+				t.Errorf("harness cleanup: delete isolated repo %s/%s: %v", owner.Username, repoReq.Name, delErr)
+			}
+		})
+	}
 	require.NoError(t, err, "provision isolated repo %q for %q", repoReq.Name, owner.Username)
-
-	t.Cleanup(func() {
-		cleanCtx, cancel := context.WithTimeout(allurex.WithoutHTTPAttachments(context.Background()), 10*time.Second)
-		defer cancel()
-		if _, delErr := h.AdminClient.DeleteRepo(cleanCtx, owner.Username, repo.Name); delErr != nil && !client.IsStatus(delErr, http.StatusNotFound) {
-			t.Logf("harness cleanup warning: delete isolated repo %s/%s: %v", owner.Username, repo.Name, delErr)
-		}
-	})
 
 	return repo
 }
 
-// NewIsolatedOrg provisions an organization owned by owner and schedules best-effort cleanup.
+// NewIsolatedOrg provisions an organization owned by owner and schedules cleanup.
 func (h *Harness) NewIsolatedOrg(
 	t *testing.T,
 	owner IsolatedUser,
@@ -284,33 +287,37 @@ func (h *Harness) NewIsolatedOrg(
 	t.Helper()
 
 	setupCtx := allurex.WithoutHTTPAttachments(t.Context())
-	orgReq := testdata.NewOrgRequest(prefix, visibility)
+	orgReq := factory.NewOrgRequest(prefix, visibility)
 
-	org, _, err := owner.Client.CreateOrg(setupCtx, orgReq)
+	org, raw, err := owner.Client.CreateOrg(setupCtx, orgReq)
+	h.RegisterOrgCleanup(setupCtx, t, orgReq.Username, raw)
 	require.NoError(t, err, "provision isolated org %q", orgReq.Username)
-
-	h.RegisterOrgCleanup(t, org.Name)
 	return org
 }
 
 // RegisterOrgCleanup schedules safe teardown of an organization (including any repositories inside it)
 // using a non-canceled background context when the test finishes.
-func (h *Harness) RegisterOrgCleanup(t *testing.T, orgName string) {
+func (h *Harness) RegisterOrgCleanup(ctx context.Context, t *testing.T, orgName string, raw *client.RawResponse) {
 	t.Helper()
+	if !created(raw) {
+		return
+	}
 
 	t.Cleanup(func() {
-		cleanCtx, cancel := context.WithTimeout(allurex.WithoutHTTPAttachments(context.Background()), 15*time.Second)
+		cleanCtx, cancel := context.WithTimeout(allurex.WithoutHTTPAttachments(context.WithoutCancel(ctx)), 15*time.Second)
 		defer cancel()
 		// Gitea refuses to delete an organization while it still owns repositories; purge org repos first.
 		if repos, _, listErr := h.AdminClient.ListOrgRepos(cleanCtx, orgName); listErr == nil {
 			for _, r := range repos {
 				if _, repoDelErr := h.AdminClient.DeleteRepo(cleanCtx, orgName, r.Name); repoDelErr != nil && !client.IsStatus(repoDelErr, http.StatusNotFound) {
-					t.Logf("harness cleanup warning: delete org repo %s/%s: %v", orgName, r.Name, repoDelErr)
+					t.Errorf("harness cleanup: delete org repo %s/%s: %v", orgName, r.Name, repoDelErr)
 				}
 			}
+		} else if !client.IsStatus(listErr, http.StatusNotFound) {
+			t.Errorf("harness cleanup: list repos for %q: %v", orgName, listErr)
 		}
 		if _, delErr := h.AdminClient.DeleteOrg(cleanCtx, orgName); delErr != nil && !client.IsStatus(delErr, http.StatusNotFound) {
-			t.Logf("harness cleanup warning: delete isolated org %q: %v", orgName, delErr)
+			t.Errorf("harness cleanup: delete isolated org %q: %v", orgName, delErr)
 		}
 	})
 }
