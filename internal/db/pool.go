@@ -1,3 +1,5 @@
+// Package db provides a triple-enforced read-only PostgreSQL verification layer
+// combining a Go lexical SELECT-only guard, pgx.ReadOnly transactions, and the gitea_ro role.
 package db
 
 import (
@@ -150,138 +152,140 @@ func ValidateReadOnlySQL(query string) error {
 }
 
 func tokenizeUnquotedSQL(sqlText string) ([]string, bool, error) {
-	var (
-		tokens            []string
-		cur               strings.Builder
-		sawSemicolon      bool
-		sawTokenAfterSemi bool
-	)
-
-	flushToken := func() {
-		if cur.Len() == 0 {
-			return
-		}
-		if sawSemicolon {
-			sawTokenAfterSemi = true
-		}
-		tokens = append(tokens, strings.ToLower(cur.String()))
-		cur.Reset()
+	sc := &sqlScanner{src: sqlText}
+	if err := sc.scan(); err != nil {
+		return nil, false, err
 	}
+	return sc.tokens, sc.sawTokenAfterSemi, nil
+}
 
-	n := len(sqlText)
-	for i := 0; i < n; i++ {
-		ch := sqlText[i]
+type sqlScanner struct {
+	src               string
+	pos               int
+	cur               strings.Builder
+	tokens            []string
+	sawSemicolon      bool
+	sawTokenAfterSemi bool
+}
 
-		// Line comment `-- ...`
-		if ch == '-' && i+1 < n && sqlText[i+1] == '-' {
-			flushToken()
-			i += 2
-			for i < n && sqlText[i] != '\n' {
-				i++
-			}
-			continue
+func (sc *sqlScanner) scan() error {
+	for sc.pos < len(sc.src) {
+		if err := sc.step(); err != nil {
+			return err
 		}
+	}
+	sc.flushToken()
+	return nil
+}
 
-		// Block comment `/* ... */`
-		if ch == '/' && i+1 < n && sqlText[i+1] == '*' {
-			flushToken()
-			end := strings.Index(sqlText[i+2:], "*/")
-			if end == -1 {
-				return nil, false, errors.New("sql read-only guard: unterminated block comment")
-			}
-			i += end + 3
-			continue
+func (sc *sqlScanner) step() error {
+	ch := sc.src[sc.pos]
+	switch {
+	case ch == '-' && sc.hasNext('-'):
+		sc.skipLineComment()
+	case ch == '/' && sc.hasNext('*'):
+		return sc.skipBlockComment()
+	case ch == '\'', ch == '"':
+		return sc.skipQuoted(ch)
+	case ch == '$':
+		if tag, ok := matchDollarQuoteTag(sc.src, sc.pos); ok {
+			return sc.skipDollarQuoted(tag)
 		}
+		sc.consumeNonIdent(ch)
+	case ch == ';':
+		sc.consumeSemicolon()
+	case isASCIIIdentChar(ch):
+		sc.cur.WriteByte(ch)
+		sc.pos++
+	default:
+		sc.consumeNonIdent(ch)
+	}
+	return nil
+}
 
-		// Single-quoted string literal `'...'` (handles doubled `''`)
-		if ch == '\'' {
-			flushToken()
-			if sawSemicolon {
-				sawTokenAfterSemi = true
-			}
-			i++
-			closed := false
-			for i < n {
-				if sqlText[i] == '\'' {
-					if i+1 < n && sqlText[i+1] == '\'' {
-						i += 2
-						continue
-					}
-					closed = true
-					break
-				}
-				i++
-			}
-			if !closed {
-				return nil, false, errors.New("sql read-only guard: unterminated string literal")
-			}
-			continue
-		}
+func (sc *sqlScanner) hasNext(next byte) bool {
+	return sc.pos+1 < len(sc.src) && sc.src[sc.pos+1] == next
+}
 
-		// Double-quoted identifier `"..."` (e.g. `public."user"`, handles doubled `""`)
-		if ch == '"' {
-			flushToken()
-			if sawSemicolon {
-				sawTokenAfterSemi = true
-			}
-			i++
-			closed := false
-			for i < n {
-				if sqlText[i] == '"' {
-					if i+1 < n && sqlText[i+1] == '"' {
-						i += 2
-						continue
-					}
-					closed = true
-					break
-				}
-				i++
-			}
-			if !closed {
-				return nil, false, errors.New("sql read-only guard: unterminated quoted identifier")
-			}
-			continue
-		}
+func (sc *sqlScanner) flushToken() {
+	if sc.cur.Len() == 0 {
+		return
+	}
+	sc.markPostSemicolon()
+	sc.tokens = append(sc.tokens, strings.ToLower(sc.cur.String()))
+	sc.cur.Reset()
+}
 
-		// PostgreSQL dollar-quoted string literal `$$...$$` or `$tag$...$tag$` (not positional `$1`).
-		if ch == '$' {
-			if tag, ok := matchDollarQuoteTag(sqlText, i); ok {
-				flushToken()
-				if sawSemicolon {
-					sawTokenAfterSemi = true
-				}
-				afterOpen := i + len(tag)
-				endRel := strings.Index(sqlText[afterOpen:], tag)
-				if endRel == -1 {
-					return nil, false, errors.New("sql read-only guard: unterminated dollar-quoted literal")
-				}
-				i = afterOpen + endRel + len(tag) - 1
+func (sc *sqlScanner) markPostSemicolon() {
+	if sc.sawSemicolon {
+		sc.sawTokenAfterSemi = true
+	}
+}
+
+func (sc *sqlScanner) consumeSemicolon() {
+	sc.flushToken()
+	sc.markPostSemicolon()
+	sc.sawSemicolon = true
+	sc.pos++
+}
+
+func (sc *sqlScanner) consumeNonIdent(ch byte) {
+	sc.flushToken()
+	if !isASCIISpace(ch) {
+		sc.markPostSemicolon()
+	}
+	sc.pos++
+}
+
+func (sc *sqlScanner) skipLineComment() {
+	sc.flushToken()
+	sc.pos += 2
+	for sc.pos < len(sc.src) && sc.src[sc.pos] != '\n' {
+		sc.pos++
+	}
+}
+
+func (sc *sqlScanner) skipBlockComment() error {
+	sc.flushToken()
+	end := strings.Index(sc.src[sc.pos+2:], "*/")
+	if end == -1 {
+		return errors.New("sql read-only guard: unterminated block comment")
+	}
+	sc.pos += end + 4
+	return nil
+}
+
+func (sc *sqlScanner) skipQuoted(quote byte) error {
+	sc.flushToken()
+	sc.markPostSemicolon()
+	sc.pos++
+	for sc.pos < len(sc.src) {
+		if sc.src[sc.pos] == quote {
+			if sc.hasNext(quote) {
+				sc.pos += 2
 				continue
 			}
+			sc.pos++
+			return nil
 		}
-
-		if ch == ';' {
-			flushToken()
-			if sawSemicolon {
-				sawTokenAfterSemi = true
-			}
-			sawSemicolon = true
-			continue
-		}
-
-		if isASCIIIdentChar(ch) {
-			cur.WriteByte(ch)
-			continue
-		}
-
-		flushToken()
-		if !isASCIISpace(ch) && sawSemicolon {
-			sawTokenAfterSemi = true
-		}
+		sc.pos++
 	}
-	flushToken()
+	if quote == '\'' {
+		return errors.New("sql read-only guard: unterminated string literal")
+	}
+	return errors.New("sql read-only guard: unterminated quoted identifier")
+}
 
-	return tokens, sawTokenAfterSemi, nil
+func (sc *sqlScanner) skipDollarQuoted(tag string) error {
+	sc.flushToken()
+	sc.markPostSemicolon()
+	afterOpen := sc.pos + len(tag)
+	endRel := strings.Index(sc.src[afterOpen:], tag)
+	if endRel == -1 {
+		return errors.New("sql read-only guard: unterminated dollar-quoted literal")
+	}
+	sc.pos = afterOpen + endRel + len(tag)
+	return nil
 }
 
 func matchDollarQuoteTag(s string, pos int) (string, bool) {

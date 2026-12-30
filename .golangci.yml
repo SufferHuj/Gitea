@@ -12,19 +12,37 @@ linters:
     - copyloopvar
     - errcheck
     - errorlint
+    - gocritic
+    - gocyclo
     - gosec
+    - modernize
+    - nilerr
     - noctx
+    - nolintlint
+    - perfsprint
+    - revive
     - staticcheck
     - testifylint
     - thelper
     - tparallel
+    - unconvert
+    - unparam
+    - usestdlibvars
   settings:
+    gocyclo:
+      min-complexity: 25
     testifylint:
       enable-all: true
     errorlint:
       errorf: true
       asserts: true
       comparison: true
+    revive:
+      rules:
+        - name: package-comments
+        - name: context-as-argument
+          arguments:
+            - allowTypesBefore: "*testing.T"
   exclusions:
     rules:
       # Allow subprocess execution with controlled arguments in our SUT orchestrator CLI.

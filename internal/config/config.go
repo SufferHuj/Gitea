@@ -1,9 +1,13 @@
+// Package config loads and fail-fast validates environment configuration for the Gitea SUT,
+// read-only PostgreSQL pool, and in-process webhook receiver without mutating global env vars.
 package config
 
 import (
 	"bufio"
+	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/url"
 	"os"
@@ -69,9 +73,7 @@ func LoadWithSources(dotEnvPath string, environ []string) (Config, error) {
 		if readErr != nil && !os.IsNotExist(readErr) {
 			return Config{}, fmt.Errorf("read %s: %w", dotEnvPath, readErr)
 		}
-		for k, v := range fileMap {
-			envMap[k] = v
-		}
+		maps.Copy(envMap, fileMap)
 	}
 
 	for _, entry := range environ {
@@ -121,7 +123,7 @@ func FindRepoRoot() (string, error) {
 		}
 		parent := filepath.Dir(dir)
 		if parent == dir {
-			return "", fmt.Errorf("go.mod not found in any parent of current working directory")
+			return "", errors.New("go.mod not found in any parent of current working directory")
 		}
 		dir = parent
 	}

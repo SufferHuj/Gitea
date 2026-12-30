@@ -16,9 +16,7 @@ type Validator struct {
 	engine *validator.Validate
 }
 
-var defaultValidator = sync.OnceValue(func() *Validator {
-	return NewValidator()
-})
+var defaultValidator = sync.OnceValue(NewValidator)
 
 // NewValidator constructs a concurrency-safe DTO validator with custom domain tags.
 func NewValidator() *Validator {
@@ -95,8 +93,8 @@ func ValidateStruct(target any) error {
 }
 
 func formatValidationError(err error) error {
-	var fieldErrs validator.ValidationErrors
-	if !errors.As(err, &fieldErrs) {
+	fieldErrs, ok := errors.AsType[validator.ValidationErrors](err)
+	if !ok {
 		return fmt.Errorf("contract validation failed: %w", err)
 	}
 	parts := make([]string, 0, len(fieldErrs))

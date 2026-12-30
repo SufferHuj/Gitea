@@ -1,3 +1,5 @@
+// Package harness bootstraps suite-level test dependencies (ephemeral Admin PAT, OpenAPI spec,
+// read-only PostgreSQL pool, webhook receiver) and provides isolated per-test fixture cleanup.
 package harness
 
 import (

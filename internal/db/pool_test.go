@@ -19,6 +19,7 @@ func TestValidateReadOnlySQL_AllowsSafeSelectCommentTableAndDollarLiterals(t *te
 		`  -- leading comment with UTF-8: проверка комментария
 		   SELECT id, title FROM public.issue WHERE content LIKE '%delete; drop table%';`,
 		`SELECT $$DELETE FROM public.issue;$$ AS literal_sample WHERE $1 = 1`,
+		`SELECT 'it''s ok; DELETE' AS esc, "weird""col" FROM public."user" WHERE id = $1`,
 		`/* block comment */ WITH open_issues AS (
 			SELECT id, repo_id FROM public.issue WHERE is_closed = false
 		) SELECT count(*) FROM open_issues`,
@@ -86,6 +87,21 @@ func TestValidateReadOnlySQL_RejectsMutationsStackedQueriesAndModifyingCTEs(t *t
 			name:        "unterminated dollar-quoted literal",
 			sql:         `SELECT $tag$unclosed literal`,
 			errContains: "unterminated dollar-quoted",
+		},
+		{
+			name:        "unterminated block comment",
+			sql:         `SELECT 1 /* unclosed comment`,
+			errContains: "unterminated block comment",
+		},
+		{
+			name:        "unterminated string literal",
+			sql:         `SELECT 'unclosed string`,
+			errContains: "unterminated string literal",
+		},
+		{
+			name:        "unterminated quoted identifier",
+			sql:         `SELECT "unclosed_ident FROM public.issue`,
+			errContains: "unterminated quoted identifier",
 		},
 	}
 

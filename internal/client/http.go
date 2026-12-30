@@ -1,3 +1,5 @@
+// Package client provides a concurrency-safe Gitea REST API client built on stdlib net/http
+// with composable RoundTripper middleware for auth cloning, idempotent retries, and Allure snapshots.
 package client
 
 import (
@@ -36,13 +38,9 @@ func (e *APIError) Error() string {
 	return fmt.Sprintf("gitea api %s %s returned %d", e.Method, e.Path, e.StatusCode)
 }
 
-// AsAPIError extracts an *APIError from err using errors.As.
+// AsAPIError extracts an *APIError from err using errors.AsType.
 func AsAPIError(err error) (*APIError, bool) {
-	var apiErr *APIError
-	if errors.As(err, &apiErr) {
-		return apiErr, true
-	}
-	return nil, false
+	return errors.AsType[*APIError](err)
 }
 
 // IsStatus reports whether err wraps an *APIError with the exact HTTP status code.

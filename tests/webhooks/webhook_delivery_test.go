@@ -586,7 +586,7 @@ func assertWebhookAuditInDB(
 	pollCtx := allurex.WithoutHTTPAttachments(stepCtx)
 
 	require.EventuallyWithT(t, func(collect *assert.CollectT) {
-		task, found := findHookTaskByUUID(collect, pollCtx, hookID, deliveryUUID)
+		task, found := findHookTaskByUUID(pollCtx, collect, hookID, deliveryUUID)
 		if !found {
 			return
 		}
@@ -609,7 +609,7 @@ func assertWebhookAuditInDB(
 	}, 5*time.Second, 80*time.Millisecond)
 }
 
-func findHookTaskByUUID(collect *assert.CollectT, ctx context.Context, hookID int64, deliveryUUID string) (db.HookTaskRow, bool) {
+func findHookTaskByUUID(ctx context.Context, collect *assert.CollectT, hookID int64, deliveryUUID string) (db.HookTaskRow, bool) {
 	tasks, err := suite.DB.ListHookTasksByHookID(ctx, hookID)
 	require.NoError(collect, err)
 	for _, task := range tasks {

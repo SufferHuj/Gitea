@@ -55,13 +55,13 @@ func (c *Client) CreateOrg(ctx context.Context, req CreateOrgRequest) (Organizat
 
 // GetOrg calls `GET /api/v1/orgs/{org}`.
 func (c *Client) GetOrg(ctx context.Context, org string) (Organization, *RawResponse, error) {
-	path := fmt.Sprintf("/api/v1/orgs/%s", url.PathEscape(org))
+	path := "/api/v1/orgs/" + url.PathEscape(org)
 	return DoJSON[Organization](ctx, c, http.MethodGet, path, nil, nil, http.StatusOK)
 }
 
 // DeleteOrg calls `DELETE /api/v1/orgs/{org}`.
 func (c *Client) DeleteOrg(ctx context.Context, org string) (*RawResponse, error) {
-	path := fmt.Sprintf("/api/v1/orgs/%s", url.PathEscape(org))
+	path := "/api/v1/orgs/" + url.PathEscape(org)
 	return c.DoEmpty(ctx, http.MethodDelete, path, nil, nil, http.StatusNoContent)
 }
 

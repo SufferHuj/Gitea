@@ -61,7 +61,7 @@ func (c *Client) GetCurrentUser(ctx context.Context) (User, *RawResponse, error)
 
 // GetUser calls `GET /api/v1/users/{username}`.
 func (c *Client) GetUser(ctx context.Context, username string) (User, *RawResponse, error) {
-	path := fmt.Sprintf("/api/v1/users/%s", url.PathEscape(username))
+	path := "/api/v1/users/" + url.PathEscape(username)
 	return DoJSON[User](ctx, c, http.MethodGet, path, nil, nil, http.StatusOK)
 }
 
@@ -73,7 +73,7 @@ func (c *Client) AdminCreateUser(ctx context.Context, req CreateUserRequest) (Us
 // AdminDeleteUser calls `DELETE /api/v1/admin/users/{username}`.
 // When purge is true, Gitea cascades deletion across the user's repositories, organizations, and tokens.
 func (c *Client) AdminDeleteUser(ctx context.Context, username string, purge bool) (*RawResponse, error) {
-	path := fmt.Sprintf("/api/v1/admin/users/%s", url.PathEscape(username))
+	path := "/api/v1/admin/users/" + url.PathEscape(username)
 	var q url.Values
 	if purge {
 		q = url.Values{"purge": {"true"}}

@@ -1,9 +1,12 @@
+// Package contract provides dual-layer REST contract validation using go-playground/validator/v10
+// for Go DTO invariants and live Swagger 2.0 to OpenAPI 3.0 response verification via kin-openapi.
 package contract
 
 import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -78,7 +81,7 @@ func (s *OpenAPISpec) ValidateResponse(
 	respBody []byte,
 ) error {
 	if s == nil || s.router == nil {
-		return fmt.Errorf("openapi spec is nil")
+		return errors.New("openapi spec is nil")
 	}
 
 	matchReq := req

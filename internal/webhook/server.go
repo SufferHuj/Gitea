@@ -1,3 +1,5 @@
+// Package webhook implements a concurrent in-process HTTP webhook receiver bound to an ephemeral
+// port and constant-time HMAC-SHA256 verification for Gitea's X-Gitea-Signature header.
 package webhook
 
 import (
@@ -291,8 +293,7 @@ func (s *Server) handleHook(w http.ResponseWriter, r *http.Request) {
 
 	rawBody, err := io.ReadAll(limited)
 	if err != nil {
-		var maxErr *http.MaxBytesError
-		if errors.As(err, &maxErr) {
+		if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
 			http.Error(w, "payload too large", http.StatusRequestEntityTooLarge)
 			return
 		}

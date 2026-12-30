@@ -1,3 +1,5 @@
+// Package allurex provides a mutex-synchronized Allure Go context bridge with
+// recursive secret redaction for HTTP exchanges, webhook deliveries, and JSON snapshots.
 package allurex
 
 import (
@@ -298,8 +300,8 @@ func RedactURL(rawURL string) string {
 	u.User = nil
 	s := u.String()
 	prefix := u.Scheme + "://"
-	if strings.HasPrefix(s, prefix) {
-		return prefix + username + ":" + RedactedPlaceholder + "@" + strings.TrimPrefix(s, prefix)
+	if rest, ok := strings.CutPrefix(s, prefix); ok {
+		return prefix + username + ":" + RedactedPlaceholder + "@" + rest
 	}
 	return RedactText(rawURL)
 }

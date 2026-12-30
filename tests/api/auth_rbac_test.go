@@ -295,7 +295,7 @@ func TestAPI_RBACCollaboratorAndOrgTeamMatrix(t *testing.T) {
 			expectedStatus: http.StatusForbidden,
 			operation: func(ctx context.Context, c *client.Client) (*client.RawResponse, error) {
 				_, raw, opErr := c.UpdateRepo(ctx, owner.Username, privRepo.Name, client.UpdateRepoRequest{
-					Description: testdata.Ptr("unauthorized settings mutation"),
+					Description: new("unauthorized settings mutation"),
 				})
 				return raw, opErr
 			},
@@ -445,7 +445,7 @@ func TestAPI_BOLA_PrivateResourceAntiEnumeration(t *testing.T) {
 			assert.True(t, client.IsStatus(issErr, http.StatusNotFound))
 
 			_, _, patchErr := attackerClient.UpdateRepo(stepCtx, victim.Username, privRepo.Name, client.UpdateRepoRequest{
-				Private: testdata.Ptr(false),
+				Private: new(false),
 			})
 			require.Error(t, patchErr)
 			assert.True(t, client.IsStatus(patchErr, http.StatusNotFound))

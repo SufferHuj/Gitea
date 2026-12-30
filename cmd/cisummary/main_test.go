@@ -162,7 +162,7 @@ func TestParseJSONStreams_DeepNestedSubtestsSlashInNameUTF8BOMAndEdgeErrors(t *t
 
 func readTempFile(t *testing.T, path string) []byte {
 	t.Helper()
-	data, err := os.ReadFile(filepath.Clean(path)) //nolint:gosec // G304: unit test reads files created inside t.TempDir().
+	data, err := os.ReadFile(filepath.Clean(path))
 	require.NoError(t, err)
 	return data
 }

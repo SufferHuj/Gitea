@@ -1,11 +1,13 @@
 package allurex_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"net/http"
 	"sync"
 	"testing"
+	"time"
 
 	allure "github.com/allure-framework/allure-go/commons/gotest"
 	"github.com/allure-framework/allure-go/commons/writer"
@@ -153,4 +155,73 @@ func TestSafeContext_ConcurrentAttachmentsRaceFree(t *testing.T) {
 		assert.NotContains(t, text, "resp-pat-secret", "attachment %s leaked response token", source)
 		assert.Contains(t, text, allurex.RedactedPlaceholder)
 	}
+}
+
+func TestAttachWebhookDelivery_RedactsSecretsAndTruncatesOversizedBody(t *testing.T) {
+	t.Parallel()
+
+	memWriter := writer.NewInMemoryWriter()
+	oversized := bytes.Repeat([]byte("a"), (256<<10)+128)
+
+	allure.Wrap(t, func(a *allure.Context) {
+		ctx := allurex.NewContext(t, a)
+
+		// Disabled HTTP attachments must skip attachment creation cleanly.
+		allurex.AttachWebhookDelivery(allurex.WithoutHTTPAttachments(ctx), allurex.WebhookDeliveryParams{
+			SubscriptionID: "skip-sub",
+			Event:          "issues",
+			DeliveryID:     "skip-1",
+			Body:           []byte(`{"action":"opened"}`),
+		})
+
+		// Oversized non-JSON body must be truncated and preserve the marker.
+		allurex.AttachWebhookDelivery(ctx, allurex.WebhookDeliveryParams{
+			SubscriptionID: "sub-big",
+			Event:          "push",
+			DeliveryID:     "big-1",
+			Signature:      "deadbeef",
+			ResponseStatus: http.StatusOK,
+			ReceivedAt:     time.Now().UTC(),
+			Headers:        http.Header{"Authorization": {"Bearer secret-wh-token"}, "X-Gitea-Event": {"push"}},
+			Body:           oversized,
+		})
+
+		// JSON body must redact sensitive keys without leaking secrets.
+		allurex.AttachWebhookDelivery(ctx, allurex.WebhookDeliveryParams{
+			SubscriptionID: "sub-json",
+			Event:          "issues",
+			DeliveryID:     "json-1",
+			ResponseStatus: http.StatusOK,
+			ReceivedAt:     time.Now().UTC(),
+			Body:           []byte(`{"action":"opened","secret":"top-secret-hmac"}`),
+		})
+	}, allure.WithWriter(memWriter))
+
+	snap := memWriter.Snapshot()
+	require.Len(t, snap.Attachments, 2)
+
+	var sawBig, sawJSON bool
+	for _, raw := range snap.Attachments {
+		text := string(raw)
+		assert.NotContains(t, text, "secret-wh-token")
+		assert.NotContains(t, text, "top-secret-hmac")
+
+		var parsed allurex.WebhookDeliverySnapshot
+		require.NoError(t, json.Unmarshal(raw, &parsed))
+		switch parsed.DeliveryID {
+		case "big-1":
+			sawBig = true
+			payloadText, ok := parsed.Payload.(string)
+			require.True(t, ok)
+			assert.Contains(t, payloadText, "...[truncated]")
+			assert.Equal(t, []string{allurex.RedactedPlaceholder}, parsed.Headers["Authorization"])
+		case "json-1":
+			sawJSON = true
+			payloadMap, ok := parsed.Payload.(map[string]any)
+			require.True(t, ok)
+			assert.Equal(t, allurex.RedactedPlaceholder, payloadMap["secret"])
+		}
+	}
+	assert.True(t, sawBig)
+	assert.True(t, sawJSON)
 }

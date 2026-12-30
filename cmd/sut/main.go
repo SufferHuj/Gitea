@@ -1,3 +1,5 @@
+// Command sut orchestrates the local and CI Gitea + PostgreSQL 16 Docker Compose test stand
+// (up, down, reset, status) including idempotent headless administrator bootstrap.
 package main
 
 import (

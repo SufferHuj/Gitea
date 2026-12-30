@@ -336,3 +336,44 @@ func TestClient_RejectsOversizedResponseBody(t *testing.T) {
 		assert.Contains(t, allureErr.Error(), "exceeded 64 byte safety limit")
 	}, allure.WithWriter(memWriter))
 }
+
+func TestClient_APIErrorFormatting_Clone_BasicAuth_Timeout_AndAnonymous(t *testing.T) {
+	t.Parallel()
+
+	// Verify all three branches of APIError.Error().
+	assert.Equal(t, "gitea api POST /api/v1/repos returned 409: repo already exists", (&client.APIError{
+		Method:     http.MethodPost,
+		Path:       "/api/v1/repos",
+		StatusCode: http.StatusConflict,
+		Message:    "repo already exists",
+	}).Error())
+	assert.Equal(t, "gitea api GET /api/v1/x returned 502: bad gateway raw", (&client.APIError{
+		Method:     http.MethodGet,
+		Path:       "/api/v1/x",
+		StatusCode: http.StatusBadGateway,
+		RawBody:    []byte("  bad gateway raw  "),
+	}).Error())
+	assert.Equal(t, "gitea api DELETE /api/v1/x returned 404", (&client.APIError{
+		Method:     http.MethodDelete,
+		Path:       "/api/v1/x",
+		StatusCode: http.StatusNotFound,
+	}).Error())
+
+	var seenAuth string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seenAuth = r.Header.Get("Authorization")
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(srv.Close)
+
+	base := client.New(srv.URL, client.WithNoRetry(), client.WithTimeout(2*time.Second))
+	basic := base.Clone(client.WithBasicAuth("admin", "pass"))
+	_, err := basic.DoEmpty(t.Context(), http.MethodGet, "/api/v1/user", nil, nil, http.StatusOK)
+	require.NoError(t, err)
+	assert.Contains(t, seenAuth, "Basic ")
+
+	anon := basic.Clone(client.WithAnonymous())
+	_, err = anon.DoEmpty(t.Context(), http.MethodGet, "/api/v1/version", nil, nil, http.StatusOK)
+	require.NoError(t, err)
+	assert.Empty(t, seenAuth)
+}

@@ -1,3 +1,5 @@
+// Package testdata provides concurrency-safe synthetic data factories backed by gofakeit/v7,
+// crypto/rand, and atomic sequence counters for isolated parallel test execution.
 package testdata
 
 import (
@@ -13,11 +15,6 @@ import (
 )
 
 var seqCounter atomic.Uint64
-
-// Ptr returns a pointer to v, convenient for optional DTO request fields.
-func Ptr[T any](v T) *T {
-	return &v
-}
 
 // UniqueSlug builds a collision-free lowercase identifier (`qa-<prefix>-<8hex>-<seq>`)
 // safe for concurrent tests across multiple parallel Go test binaries.
@@ -67,7 +64,7 @@ func NewUserRequest(prefix string) (client.CreateUserRequest, string) {
 		Email:              username + "@qa-gitea.local",
 		Password:           password,
 		FullName:           gofakeit.Name(),
-		MustChangePassword: Ptr(false),
+		MustChangePassword: new(false),
 		SendNotify:         false,
 		Visibility:         "public",
 	}, password
