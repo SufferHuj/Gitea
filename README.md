@@ -6,7 +6,9 @@
 
 **English** · [Русский](#ru)
 
-Automated API and integration tests for Gitea. The pull request workflow opens an issue, commits a fix on a feature branch, gets approval from a second user and merges the change. The test checks the resulting repository and issue state through the API and PostgreSQL.
+A Go test automation framework for Gitea, a self-hosted Git platform. It tests the REST API, access control and how Gitea handles concurrent changes to repositories and issues.
+
+The test environment runs Gitea and PostgreSQL in Docker. Tests validate API responses against the live OpenAPI schema, verify persisted changes in PostgreSQL and capture webhooks with an in-process HTTP server.
 
 ## Test suites
 
@@ -82,7 +84,9 @@ Download `allure-html-report` from the workflow run or open the [published repor
 
 [English](#gitea) · **Русский**
 
-Автоматизированные API- и интеграционные тесты Gitea. В сквозном сценарии автор открывает задачу и вносит исправление в отдельной ветке. Другой пользователь одобряет и сливает pull request. Тест сверяет состояние репозитория и задачи через API и PostgreSQL.
+Фреймворк на Go для автоматизированного тестирования Gitea — платформы для совместной работы с Git-репозиториями. Тесты проверяют REST API, разграничение доступа и обработку одновременных изменений в репозиториях и задачах.
+
+Gitea и PostgreSQL запускаются в Docker. Тесты сверяют ответы API со схемой OpenAPI текущей версии Gitea, проверяют сохранённые данные в PostgreSQL и принимают вебхуки на встроенном HTTP-сервере.
 
 ## Что проверяется
 
