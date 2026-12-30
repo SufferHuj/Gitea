@@ -16,7 +16,7 @@ import (
 
 	"github.com/SufferHuj/Gitea/internal/allurex"
 	"github.com/SufferHuj/Gitea/internal/client"
-	"github.com/SufferHuj/Gitea/internal/testdata"
+	"github.com/SufferHuj/Gitea/internal/factory"
 )
 
 func TestWorkflow_GitPullRequestReviewMergeAutoCloseAndPostgresIntegrity(t *testing.T) {
@@ -43,7 +43,7 @@ func TestWorkflow_GitPullRequestReviewMergeAutoCloseAndPostgresIntegrity(t *test
 			_, err = author.Client.AddTeamMember(stepCtx, team.ID, reviewer.Username)
 			require.NoError(t, err)
 
-			createdRepo, rawRepo, err := author.Client.CreateOrgRepo(stepCtx, org.Name, testdata.NewRepoRequest("service", true, true))
+			createdRepo, rawRepo, err := author.Client.CreateOrgRepo(stepCtx, org.Name, factory.NewRepoRequest("service", true, true))
 			require.NoError(t, err)
 			require.NoError(t, rawRepo.ValidateOpenAPI(stepCtx, suite.OpenAPI))
 			orgRepo = createdRepo
@@ -54,7 +54,7 @@ func TestWorkflow_GitPullRequestReviewMergeAutoCloseAndPostgresIntegrity(t *test
 
 		var bugIssue client.Issue
 		allurex.Step(ctx, "Open Issue #1 and verify initial open state in PostgreSQL", func(stepCtx context.Context) {
-			created, _, err := author.Client.CreateIssue(stepCtx, org.Name, orgRepo.Name, testdata.NewIssueRequest("bugfix"))
+			created, _, err := author.Client.CreateIssue(stepCtx, org.Name, orgRepo.Name, factory.NewIssueRequest("bugfix"))
 			require.NoError(t, err)
 			assert.Equal(t, int64(1), created.Number)
 			bugIssue = created
@@ -67,7 +67,7 @@ func TestWorkflow_GitPullRequestReviewMergeAutoCloseAndPostgresIntegrity(t *test
 			assert.False(t, dbIssue.IsPull)
 		})
 
-		featureBranch := testdata.UniqueBranchName("fix-issue")
+		featureBranch := factory.UniqueBranchName("fix-issue")
 		const committedFilePath = "internal/service/handler.go"
 		initialSource := []byte("package service\n\nfunc Health() string {\n\treturn \"ok\"\n}\n")
 		expectedSource := []byte("package service\n\nfunc Health() string {\n\treturn \"ok-v2\"\n}\n")

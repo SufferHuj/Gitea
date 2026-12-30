@@ -14,7 +14,7 @@ import (
 	"github.com/SufferHuj/Gitea/internal/allurex"
 	"github.com/SufferHuj/Gitea/internal/client"
 	"github.com/SufferHuj/Gitea/internal/db"
-	"github.com/SufferHuj/Gitea/internal/testdata"
+	"github.com/SufferHuj/Gitea/internal/factory"
 	"github.com/SufferHuj/Gitea/internal/webhook"
 )
 
@@ -35,7 +35,7 @@ func TestWebhook_AsyncDeliveryAndHMACVerification(t *testing.T) {
 			ctx := allurex.NewContext(t, a)
 			owner := suite.NewIsolatedUser(t, "wh-iss")
 			repo := suite.NewIsolatedRepo(t, owner, "wh-iss", true, true)
-			secret := "wh-secret-" + testdata.UniqueSlug("iss")
+			secret := "wh-secret-" + factory.UniqueSlug("iss")
 			sub := suite.SubscribeWebhook(t, secret)
 
 			var hook client.Hook
@@ -56,7 +56,7 @@ func TestWebhook_AsyncDeliveryAndHMACVerification(t *testing.T) {
 
 			var createdIssue client.Issue
 			allurex.Step(ctx, "Create Issue #1 to trigger asynchronous webhook", func(stepCtx context.Context) {
-				iss, _, err := owner.Client.CreateIssue(stepCtx, owner.Username, repo.Name, testdata.NewIssueRequest("hook"))
+				iss, _, err := owner.Client.CreateIssue(stepCtx, owner.Username, repo.Name, factory.NewIssueRequest("hook"))
 				require.NoError(t, err)
 				createdIssue = iss
 			})
@@ -125,7 +125,7 @@ func TestWebhook_AsyncDeliveryAndHMACVerification(t *testing.T) {
 			ctx := allurex.NewContext(t, a)
 			owner := suite.NewIsolatedUser(t, "wh-push")
 			repo := suite.NewIsolatedRepo(t, owner, "wh-push", true, true)
-			secret := "wh-secret-" + testdata.UniqueSlug("push")
+			secret := "wh-secret-" + factory.UniqueSlug("push")
 			sub := suite.SubscribeWebhook(t, secret)
 
 			var hook client.Hook
@@ -215,10 +215,10 @@ func TestWebhook_AsyncDeliveryAndHMACVerification(t *testing.T) {
 			ctx := allurex.NewContext(t, a)
 			owner := suite.NewIsolatedUser(t, "wh-pr")
 			repo := suite.NewIsolatedRepo(t, owner, "wh-pr", true, true)
-			secret := "wh-secret-" + testdata.UniqueSlug("pr")
+			secret := "wh-secret-" + factory.UniqueSlug("pr")
 			sub := suite.SubscribeWebhook(t, secret)
 
-			featBranch := testdata.UniqueBranchName("wh-pr")
+			featBranch := factory.UniqueBranchName("wh-pr")
 			var commitResp client.FileResponse
 			allurex.Step(ctx, "Create feature branch, commit change, and await pushUpdate sync in public.branch", func(stepCtx context.Context) {
 				_, _, err := owner.Client.CreateBranch(stepCtx, owner.Username, repo.Name, client.CreateBranchRequest{
@@ -350,7 +350,7 @@ func TestWebhook_AsyncDeliveryAndHMACVerification(t *testing.T) {
 			ctx := allurex.NewContext(t, a)
 			owner := suite.NewIsolatedUser(t, "wh-tst")
 			repo := suite.NewIsolatedRepo(t, owner, "wh-tst", true, true)
-			secret := "wh-secret-" + testdata.UniqueSlug("tst")
+			secret := "wh-secret-" + factory.UniqueSlug("tst")
 			sub := suite.SubscribeWebhook(t, secret)
 
 			var hook client.Hook
@@ -425,7 +425,7 @@ func TestWebhook_EventFiltering_SentinelPatternWithoutSleep(t *testing.T) {
 		ctx := allurex.NewContext(t, a)
 		owner := suite.NewIsolatedUser(t, "wh-flt")
 		repo := suite.NewIsolatedRepo(t, owner, "wh-flt", true, true)
-		secret := "wh-secret-" + testdata.UniqueSlug("flt")
+		secret := "wh-secret-" + factory.UniqueSlug("flt")
 		sub := suite.SubscribeWebhook(t, secret)
 
 		var hook client.Hook
@@ -457,7 +457,7 @@ func TestWebhook_EventFiltering_SentinelPatternWithoutSleep(t *testing.T) {
 			)
 			require.NoError(t, err)
 
-			iss, _, err := owner.Client.CreateIssue(stepCtx, owner.Username, repo.Name, testdata.NewIssueRequest("sentinel"))
+			iss, _, err := owner.Client.CreateIssue(stepCtx, owner.Username, repo.Name, factory.NewIssueRequest("sentinel"))
 			require.NoError(t, err)
 			sentinelIssue = iss
 		})
@@ -511,7 +511,7 @@ func TestWebhook_NegativeDelivery_ReceiverReturns500_RecordedInHookTask(t *testi
 		ctx := allurex.NewContext(t, a)
 		owner := suite.NewIsolatedUser(t, "wh-neg")
 		repo := suite.NewIsolatedRepo(t, owner, "wh-neg", true, true)
-		secret := "wh-secret-" + testdata.UniqueSlug("neg")
+		secret := "wh-secret-" + factory.UniqueSlug("neg")
 
 		sub := suite.SubscribeWebhook(
 			t,
@@ -537,7 +537,7 @@ func TestWebhook_NegativeDelivery_ReceiverReturns500_RecordedInHookTask(t *testi
 
 		var delivery webhook.Delivery
 		allurex.Step(ctx, "Trigger issue event and verify signed attempt reaches failing 500 receiver", func(stepCtx context.Context) {
-			_, _, issErr := owner.Client.CreateIssue(stepCtx, owner.Username, repo.Name, testdata.NewIssueRequest("fail500"))
+			_, _, issErr := owner.Client.CreateIssue(stepCtx, owner.Username, repo.Name, factory.NewIssueRequest("fail500"))
 			require.NoError(t, issErr)
 
 			d, waitErr := sub.WaitNext(stepCtx, suite.Config.WebhookDeliveryTimeout)

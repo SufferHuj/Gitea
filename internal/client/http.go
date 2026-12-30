@@ -28,14 +28,9 @@ type APIError struct {
 }
 
 func (e *APIError) Error() string {
-	if e.Message != "" {
-		return fmt.Sprintf("gitea api %s %s returned %d: %s", e.Method, e.Path, e.StatusCode, e.Message)
-	}
-	trimmed := strings.TrimSpace(string(e.RawBody))
-	if trimmed != "" {
-		return fmt.Sprintf("gitea api %s %s returned %d: %s", e.Method, e.Path, e.StatusCode, trimmed)
-	}
-	return fmt.Sprintf("gitea api %s %s returned %d", e.Method, e.Path, e.StatusCode)
+	// The decoded message and raw response remain available for explicit assertions.
+	path, _, _ := strings.Cut(e.Path, "?")
+	return fmt.Sprintf("gitea api %s %s returned %d", e.Method, path, e.StatusCode)
 }
 
 // AsAPIError extracts an *APIError from err using errors.AsType.
@@ -166,6 +161,10 @@ func New(baseURL string, opts ...Option) *Client {
 		baseTransport:    http.DefaultTransport,
 		validator:        contract.DefaultValidator(),
 	}
+	return newClient(strings.TrimRight(strings.TrimSpace(baseURL), "/"), cfg, opts)
+}
+
+func newClient(baseURL string, cfg clientOptions, opts []Option) *Client {
 	for _, opt := range opts {
 		if opt != nil {
 			opt(&cfg)
@@ -174,11 +173,13 @@ func New(baseURL string, opts ...Option) *Client {
 
 	chain := buildTransportChain(cfg)
 	return &Client{
-		baseURL: strings.TrimRight(strings.TrimSpace(baseURL), "/"),
+		baseURL: baseURL,
 		opts:    cfg,
 		httpClient: &http.Client{
 			Timeout:   cfg.timeout,
 			Transport: chain,
+			// Expose the first response and never replay credentials on a redirect.
+			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		},
 	}
 }
@@ -186,20 +187,7 @@ func New(baseURL string, opts ...Option) *Client {
 // Clone derives a new Client sharing the base URL and transport defaults,
 // with additional functional options overlaid (e.g., switching auth token or disabling retries).
 func (c *Client) Clone(opts ...Option) *Client {
-	copied := c.opts
-	for _, opt := range opts {
-		if opt != nil {
-			opt(&copied)
-		}
-	}
-	return &Client{
-		baseURL: c.baseURL,
-		opts:    copied,
-		httpClient: &http.Client{
-			Timeout:   copied.timeout,
-			Transport: buildTransportChain(copied),
-		},
-	}
+	return newClient(c.baseURL, c.opts, opts)
 }
 
 // DoRaw executes an HTTP request, guarantees draining/closing of resp.Body, and returns RawResponse.
@@ -242,7 +230,10 @@ func (c *Client) DoRaw(
 
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("execute %s %s: %w", method, relPath, err)
+		if e, ok := errors.AsType[*url.Error](err); ok {
+			err = e.Err // The wrapper includes the URL with its full query string.
+		}
+		return nil, fmt.Errorf("execute %s %s: %w", method, req.URL.Path, err)
 	}
 	defer func() {
 		_ = resp.Body.Close()
@@ -256,6 +247,8 @@ func (c *Client) DoRaw(
 	// Keep a lightweight request clone with NoBody for OpenAPI route matching.
 	reqForRoute := req.Clone(ctx)
 	reqForRoute.Body = http.NoBody
+	reqForRoute.GetBody = nil
+	reqForRoute.ContentLength = 0
 
 	return &RawResponse{
 		Request:    reqForRoute,

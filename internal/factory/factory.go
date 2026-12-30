@@ -1,6 +1,6 @@
-// Package testdata provides concurrency-safe synthetic data factories backed by gofakeit/v7,
+// Package factory provides concurrency-safe synthetic data factories backed by gofakeit/v7,
 // crypto/rand, and atomic sequence counters for isolated parallel test execution.
-package testdata
+package factory
 
 import (
 	"crypto/rand"

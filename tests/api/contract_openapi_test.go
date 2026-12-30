@@ -9,7 +9,7 @@ import (
 
 	"github.com/SufferHuj/Gitea/internal/allurex"
 	"github.com/SufferHuj/Gitea/internal/client"
-	"github.com/SufferHuj/Gitea/internal/testdata"
+	"github.com/SufferHuj/Gitea/internal/factory"
 )
 
 func TestAPI_LiveOpenAPIContractCompliance(t *testing.T) {
@@ -19,8 +19,7 @@ func TestAPI_LiveOpenAPIContractCompliance(t *testing.T) {
 	owner := suite.NewIsolatedUser(t, "oas")
 	repo := suite.NewIsolatedRepo(t, owner, "oas", true, true)
 
-	orgReq := testdata.NewOrgRequest("oas", "private")
-	suite.RegisterOrgCleanup(t, orgReq.Username)
+	orgReq := factory.NewOrgRequest("oas", "private")
 
 	cases := []struct {
 		name string
@@ -44,6 +43,7 @@ func TestAPI_LiveOpenAPIContractCompliance(t *testing.T) {
 			name: "POST /api/v1/orgs and GET /api/v1/orgs/{org}",
 			call: func(ctx context.Context) ([]*client.RawResponse, error) {
 				createdOrg, createRaw, err := owner.Client.CreateOrg(ctx, orgReq)
+				suite.RegisterOrgCleanup(ctx, t, orgReq.Username, createRaw)
 				if err != nil {
 					return nil, err
 				}
@@ -54,7 +54,7 @@ func TestAPI_LiveOpenAPIContractCompliance(t *testing.T) {
 		{
 			name: "POST /api/v1/user/repos and GET /api/v1/repos/{owner}/{repo}",
 			call: func(ctx context.Context) ([]*client.RawResponse, error) {
-				created, createRaw, err := owner.Client.CreateUserRepo(ctx, testdata.NewRepoRequest("contract", true, true))
+				created, createRaw, err := owner.Client.CreateUserRepo(ctx, factory.NewRepoRequest("contract", true, true))
 				if err != nil {
 					return nil, err
 				}
@@ -65,7 +65,7 @@ func TestAPI_LiveOpenAPIContractCompliance(t *testing.T) {
 		{
 			name: "POST and GET /api/v1/repos/{owner}/{repo}/branches",
 			call: func(ctx context.Context) ([]*client.RawResponse, error) {
-				brName := testdata.UniqueBranchName("oas")
+				brName := factory.UniqueBranchName("oas")
 				_, createRaw, err := owner.Client.CreateBranch(ctx, owner.Username, repo.Name, client.CreateBranchRequest{
 					NewBranchName: brName,
 					OldRefName:    "main",
@@ -80,7 +80,7 @@ func TestAPI_LiveOpenAPIContractCompliance(t *testing.T) {
 		{
 			name: "POST and GET /api/v1/repos/{owner}/{repo}/labels",
 			call: func(ctx context.Context) ([]*client.RawResponse, error) {
-				_, createRaw, err := owner.Client.CreateLabel(ctx, owner.Username, repo.Name, testdata.NewLabelRequest("oas"))
+				_, createRaw, err := owner.Client.CreateLabel(ctx, owner.Username, repo.Name, factory.NewLabelRequest("oas"))
 				if err != nil {
 					return nil, err
 				}
@@ -91,7 +91,7 @@ func TestAPI_LiveOpenAPIContractCompliance(t *testing.T) {
 		{
 			name: "POST and GET /api/v1/repos/{owner}/{repo}/issues",
 			call: func(ctx context.Context) ([]*client.RawResponse, error) {
-				iss, createRaw, err := owner.Client.CreateIssue(ctx, owner.Username, repo.Name, testdata.NewIssueRequest("oas"))
+				iss, createRaw, err := owner.Client.CreateIssue(ctx, owner.Username, repo.Name, factory.NewIssueRequest("oas"))
 				if err != nil {
 					return nil, err
 				}

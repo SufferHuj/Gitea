@@ -1,4 +1,4 @@
-package testdata_test
+package factory_test
 
 import (
 	"sync"
@@ -7,7 +7,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/SufferHuj/Gitea/internal/testdata"
+	"github.com/SufferHuj/Gitea/internal/factory"
 )
 
 func TestFactories_ConcurrentUniqueness(t *testing.T) {
@@ -18,15 +18,13 @@ func TestFactories_ConcurrentUniqueness(t *testing.T) {
 
 	var wg sync.WaitGroup
 	for i := range workers {
-		wg.Add(1)
-		go func(idx int) {
-			defer wg.Done()
-			req, pass := testdata.NewUserRequest("RBAC_User!")
+		wg.Go(func() {
+			req, pass := factory.NewUserRequest("RBAC_User!")
 			if pass == "" {
 				return
 			}
-			results[idx] = req.Username
-		}(i)
+			results[i] = req.Username
+		})
 	}
 	wg.Wait()
 
@@ -52,8 +50,8 @@ func TestUniqueSlug_NeverProducesConsecutiveDashesOnBoundaryTruncation(t *testin
 	}
 
 	for _, p := range edgePrefixes {
-		userSlug := testdata.UniqueUsername(p)
-		orgSlug := testdata.UniqueOrgName(p)
+		userSlug := factory.UniqueUsername(p)
+		orgSlug := factory.UniqueOrgName(p)
 		assert.NotContains(t, userSlug, "--", "prefix %q produced consecutive dashes in %q", p, userSlug)
 		assert.NotContains(t, orgSlug, "--", "prefix %q produced consecutive dashes in %q", p, orgSlug)
 	}

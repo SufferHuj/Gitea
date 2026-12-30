@@ -11,8 +11,6 @@ import (
 	"github.com/SufferHuj/Gitea/internal/allurex"
 )
 
-const maxAllureBodySnapshotBytes = 256 << 10 // 256 KiB cap for Allure JSON attachments
-
 type authKind int
 
 const (
@@ -124,10 +122,9 @@ func (t *allureTransport) RoundTrip(origReq *http.Request) (*http.Response, erro
 			Method:         req.Method,
 			URL:            req.URL.String(),
 			RequestHeaders: req.Header,
-			RequestBody:    capSnapshotBytes(reqBytes),
+			RequestBody:    reqBytes,
 			StatusCode:     0,
 			DurationMs:     durationMs,
-			ResponseBody:   []byte(err.Error()),
 		})
 		return nil, err
 	}
@@ -148,11 +145,11 @@ func (t *allureTransport) RoundTrip(origReq *http.Request) (*http.Response, erro
 		Method:          req.Method,
 		URL:             req.URL.String(),
 		RequestHeaders:  req.Header,
-		RequestBody:     capSnapshotBytes(reqBytes),
+		RequestBody:     reqBytes,
 		StatusCode:      resp.StatusCode,
 		DurationMs:      durationMs,
 		ResponseHeaders: resp.Header,
-		ResponseBody:    capSnapshotBytes(respBytes),
+		ResponseBody:    respBytes,
 	})
 
 	return resp, nil
@@ -226,17 +223,6 @@ func readBoundedBody(r io.Reader, limit int64) ([]byte, error) {
 		return nil, fmt.Errorf("response body exceeded %d byte safety limit", limit)
 	}
 	return data, nil
-}
-
-func capSnapshotBytes(raw []byte) []byte {
-	if len(raw) <= maxAllureBodySnapshotBytes {
-		return raw
-	}
-	suffix := []byte("\n...[TRUNCATED]")
-	out := make([]byte, 0, maxAllureBodySnapshotBytes+len(suffix))
-	out = append(out, raw[:maxAllureBodySnapshotBytes]...)
-	out = append(out, suffix...)
-	return out
 }
 
 func cloneRequestForAttempt(origReq *http.Request, attempt int) (*http.Request, error) {

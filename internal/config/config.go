@@ -94,8 +94,9 @@ func LoadFromMap(envMap map[string]string) (Config, error) {
 
 	cfg.GiteaBaseURL = strings.TrimRight(strings.TrimSpace(cfg.GiteaBaseURL), "/")
 	parsedURL, err := url.Parse(cfg.GiteaBaseURL)
-	if err != nil || (parsedURL.Scheme != "http" && parsedURL.Scheme != "https") || parsedURL.Host == "" {
-		return Config{}, fmt.Errorf("invalid GITEA_BASE_URL %q: expected http(s)://host[:port]", cfg.GiteaBaseURL)
+	if err != nil || (parsedURL.Scheme != "http" && parsedURL.Scheme != "https") || parsedURL.Hostname() == "" ||
+		parsedURL.User != nil || parsedURL.RawQuery != "" || parsedURL.ForceQuery || parsedURL.Fragment != "" {
+		return Config{}, errors.New("invalid GITEA_BASE_URL: expected HTTP(S) URL without credentials, query or fragment")
 	}
 
 	if cfg.GiteaHTTPTimeout <= 0 {

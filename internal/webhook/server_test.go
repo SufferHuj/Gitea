@@ -215,7 +215,7 @@ func TestServer_BufferOverflow_Drain_NoContent204_AndInvalidRoutes(t *testing.T)
 	assert.Empty(t, body204)
 }
 
-func TestServer_WaitNext_AllureAttachmentRedactsJSONAndPreservesNonJSON(t *testing.T) {
+func TestServer_WaitNext_AllureAttachmentRedactsJSONAndOmitsNonJSON(t *testing.T) {
 	t.Parallel()
 
 	srv, err := webhook.NewServer(t.Context(), "127.0.0.1:0", "127.0.0.1")
@@ -249,7 +249,7 @@ func TestServer_WaitNext_AllureAttachmentRedactsJSONAndPreservesNonJSON(t *testi
 		_, waitErr := sub.WaitNext(ctx, time.Second)
 		require.NoError(t, waitErr)
 
-		// 2. Non-JSON form/text webhook containing inline Bearer token must NOT lose payload.
+		// 2. Keep the original form for assertions, but omit unstructured data from reports.
 		formBody := []byte("payload=form-event&note=Bearer InlineFormSecretToken99")
 		reqForm, reqErr := http.NewRequestWithContext(ctx, http.MethodPost, sub.CallbackURL(), bytes.NewReader(formBody))
 		require.NoError(t, reqErr)
@@ -261,8 +261,9 @@ func TestServer_WaitNext_AllureAttachmentRedactsJSONAndPreservesNonJSON(t *testi
 		_, _ = io.Copy(io.Discard, resp2.Body)
 		_ = resp2.Body.Close()
 
-		_, waitErr = sub.WaitNext(ctx, time.Second)
+		form, waitErr := sub.WaitNext(ctx, time.Second)
 		require.NoError(t, waitErr)
+		assert.Equal(t, formBody, form.Body)
 	},
 		allure.WithWriter(memWriter),
 		allure.WithEpic("Framework Core"),
@@ -294,10 +295,7 @@ func TestServer_WaitNext_AllureAttachmentRedactsJSONAndPreservesNonJSON(t *testi
 			assert.Equal(t, []string{allurex.RedactedPlaceholder}, parsed.Headers["Authorization"])
 		case "uuid-form-2":
 			sawFormEvent = true
-			payloadText, ok := parsed.Payload.(string)
-			require.True(t, ok, "non-JSON webhook body must be preserved as redacted text")
-			assert.Contains(t, payloadText, "payload=form-event")
-			assert.Contains(t, payloadText, allurex.RedactedPlaceholder)
+			assert.Equal(t, allurex.RedactedPlaceholder, parsed.Payload)
 		}
 	}
 	assert.True(t, sawJSONEvent)

@@ -147,3 +147,12 @@ func TestFindRepoRoot_AndConcurrentLoad(t *testing.T) {
 		require.NoError(t, <-errCh)
 	}
 }
+
+func TestBaseURLRejectsSensitiveComponents(t *testing.T) {
+	t.Parallel()
+	for _, u := range []string{"https://user:private@host", "http://host?token=private", "http://host/#private"} {
+		_, err := config.LoadFromMap(map[string]string{"GITEA_BASE_URL": u})
+		require.ErrorContains(t, err, "GITEA_BASE_URL")
+		assert.NotContains(t, err.Error(), "private")
+	}
+}
